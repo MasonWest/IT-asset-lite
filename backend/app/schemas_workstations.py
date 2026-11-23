@@ -193,6 +193,16 @@ class WorkstationAssetsRequest(BaseModel):
     asset_ids: list[int] = Field(min_length=1)
     operator: Optional[str] = Field(default=None, max_length=64)
 
+    #: 只接受**当前没有点位**的资产（默认关，向后兼容）。
+    #:
+    #: 关着的时候这个接口是「任意资产挪到这个点位」—— 语义正确但危险：
+    #: 地图侧栏那个「挂入已有设备」的列表是**打开弹窗那一刻的快照**，
+    #: 用户挑完点确定期间，如果另一个人（或另一个标签页）把其中一台挂到了 W12，
+    #: 这里会**静默把它从 W12 抢过来** —— 没有覆盖提示，只有一个事后才看得到的履历。
+    #: 所以那个入口显式传 `only_unbound=true`，撞上了就 409 让人重挑。
+    #: 别的调用方（脚本 / 迁移助手）不传，行为一点不变。
+    only_unbound: bool = False
+
 
 class WorkstationLinkageRequest(BaseModel):
     """关联操作建议的执行请求：给无归属点位新增使用人后，把勾选的资产使用人对上。

@@ -614,3 +614,18 @@ export async function copyText(text: string): Promise<boolean> {
     return false
   }
 }
+
+/**
+ * 资产编号排序：`B022-03-00021 < B022-03-00220 < B022-03-10000`。
+ *
+ * 为什么不用 `workstationMap.ts::compareStationCode`
+ * —— 那个函数的正则只认「字母前缀 + 纯数字」（`W10` / `A3`），
+ * 资产编号是多段带连字符的（`B022-03-00021`），匹配不上会退化成字典序。
+ * 这里用 `numeric` 排序规则按段比数字，`2 < 10` 才是对的。
+ *
+ * ⚠️ 别在组件里就地写一份 `sort()` —— 这个项目已经因为"同一件事两处实现"
+ * 吃过亏（点位编码排序就是从那次的教训里抽出来的）。
+ */
+export function compareAssetCode(a: string, b: string): number {
+  return (a || '').localeCompare(b || '', 'zh-Hans-CN', { numeric: true })
+}

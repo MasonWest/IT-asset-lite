@@ -579,12 +579,34 @@ def bind_assets(station_id: int, payload: WorkstationAssetsRequest, db: Session 
     **每台资产各写 1 条 asset_events**（设备视角，履历要各自完整），
     但**只写 1 条审计**（一次用户操作 = 1 条）——
     这正是 asset_events 与 audit_logs 分工的地方。
+
+    `only_unbound=true` 时，只要有一台**已经挂在别的点位上**就整体 409、一台都不写。
+    这不是校验洁癖：调用方（地图侧栏的「挂入已有设备」）给用户看的是打开弹窗那一刻
+    的无点位快照，中间被别人挂走了还照写，就等于悄悄把别人的设备从桌上搬走。
+    整体失败而不是跳过那几台 —— 跳过会得到"我选了 3 台，怎么只挂了 2 台"的静默损失。
     """
     station = _get_station_or_404(db, station_id)
     assets = list(db.execute(select(Asset).where(Asset.id.in_(payload.asset_ids))).scalars().all())
     missing = sorted(set(payload.asset_ids) - {a.id for a in assets})
     if missing:
         raise HTTPException(status_code=404, detail=f"资产不存在：{missing}")
+
+    if payload.only_unbound:
+        # 「已经在本点位」不算冲突 —— 那是空操作（下面循环会跳过），
+        # 用户想要的结果本来就成立；报错反而像失败了。
+        taken = [a for a in assets if a.workstation_id is not None and a.workstation_id != station.id]
+        if taken:
+            shown = "、".join(
+                f"{a.asset_code}（现在在 {_station_code(db, a.workstation_id)}）" for a in taken[:4]
+            )
+            more = f" 等 {len(taken)} 台" if len(taken) > 4 else ""
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"这些设备已经有别的点位了：{shown}{more}。"
+                    "这个入口只挂没有点位的设备 —— 想换位置请用「换点位」。"
+                ),
+            )
 
     moved: list[str] = []
     for asset in assets:

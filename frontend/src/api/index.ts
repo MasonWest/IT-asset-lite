@@ -368,11 +368,19 @@ export const workstationApi = {
   saveLayout: (items: WorkstationLayoutItem[], operator?: string | null) =>
     patch<WorkstationLayoutResult>('/workstations/layout', { items, operator }),
 
-  /** 把一批资产挂到这个点位上 */
-  bindAssets: (id: number, assetIds: number[], operator?: string | null) =>
+  /**
+   * 把一批资产挂到这个点位上。
+   *
+   * `onlyUnbound` **默认 true**：只有「挂入没有点位的设备」这一个入口在用，
+   * 它给用户看的是快照，必须让后端把"期间被别人挂走了"的情况挡成 409。
+   * 真要"从别的点位搬过来"，那属于 `relocationApi`（带预览 + 令牌）或者
+   * 侧栏那台设备行上的「换点位」，不该走这里。
+   */
+  bindAssets: (id: number, assetIds: number[], operator?: string | null, onlyUnbound = true) =>
     post<{ moved: number; asset_codes: string[] }>(`/workstations/${id}/assets`, {
       asset_ids: assetIds,
       operator,
+      only_unbound: onlyUnbound,
     }),
 
   /** 从点位上摘下来（**资产留着**，只是没有点位了） */

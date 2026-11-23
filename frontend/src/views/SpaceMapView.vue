@@ -885,6 +885,23 @@ function invalidateAssets(stationId: number) {
   assetCache.value = next
 }
 
+/**
+ * 点位上的资产变了：挂入 / 摘下 / 新建落位，都从这里统一收口。
+ *
+ * 除了重拉这个点位的资产清单和关系核对，**还必须重拉地图** ——
+ * `asset_count` 是后端派生下发的，地图上的四态颜色（有人 × 有资产）、
+ * 侧栏「绑定资产 N 台」都读它。只刷清单不刷地图，就会出现
+ * "清单里 3 台、地图上还是 2 台"的自相矛盾画面。
+ * （这条路以前只刷了清单 + 核对两样，所以挂完摘下之后数字一直停在旧值。）
+ *
+ * 搜索索引里也存着"这台设备在哪个点位"，归属变了那份索引就过期了，一并丢掉重算。
+ */
+async function onStationAssetsChanged(stationId: number) {
+  await loadMap()
+  resetSearchIndex()
+  await Promise.all([loadAssets(stationId, true), loadRelationCheck(stationId)])
+}
+
 /* ========================================================================== */
 /* 选择与侧栏                                                                  */
 /* ========================================================================== */
@@ -1177,6 +1194,24 @@ function canPan(event: PointerEvent) {
   return !editMode.value
 }
 
+/**
+ * 这个事件是不是发生在画布**浮层里的控件**上（图例 / 空画布引导 / 搜索浮层 / 按钮）。
+ *
+ * 为什么要单独判一件事：`.viewport` 在 `onPanStart` 里会 `setPointerCapture`，
+ * 一旦捕获，后续的 `pointerup` 与浏览器合成的 `click` **全都发给 `.viewport`**，
+ * 浮层里的按钮永远收不到 click —— 按下去毫无反应，也没有任何报错。
+ *
+ * 这个坑一直存在（空画布引导的「开始建点位 / 先画底图」两个按钮同样中招，
+ * 只是新用户路径不是每次验收都跑得到）。把图例改成"可点的筛选器"之后它立刻显形，
+ * 所以顺手在这里堵住：浮层控件不吃画布手势。
+ */
+const OVERLAY_CONTROL = 'button, a, input, select, textarea, label, [role="button"], .legend, .blank-hint, .search-panel'
+
+function isOverlayControl(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  return Boolean(el?.closest?.(OVERLAY_CONTROL))
+}
+
 function beginPinch() {
   const el = vp.value
   if (!el) return
@@ -1212,6 +1247,11 @@ function applyPinch() {
 function onPanStart(event: PointerEvent) {
   // 只认左键 / 触摸 / 触控笔；右键留给浏览器菜单（也不许混进捏合的那张表里）
   if (event.pointerType === 'mouse' && event.button !== 0) return
+
+  // 浮层控件上的按下**整条返回**，连指针都不登记。
+  // 不能只把 pan 记成 false：那只是跳过 setPointerCapture 之外的半个理由 ——
+  // 更关键的是这些按下根本不该参与平移/捏合的计算（见 isOverlayControl 注释）。
+  if (isOverlayControl(event.target)) return
 
   const el = event.currentTarget as HTMLElement
   // 全部手指都抬起了 = 上一轮手势结束，把标记清掉
@@ -1422,6 +1462,9 @@ function onTopbarCommand(cmd: string) {
 
 function onStageClick(event: MouseEvent) {
   if (!adding.value) return
+  // 浮层上的点击不是在"这块空地"上加点位 —— 图例上的点击是筛选，
+  // 引导卡上的点击是按钮。放过去就会在卡片底下凭空冒出一个点位。
+  if (isOverlayControl(event.target)) return
   // 这一轮手势里捏合过：浏览器还会补一个 click，别让它凭空放出一个点位
   if (gesturePinched) {
     gesturePinched = false
@@ -1934,9 +1977,17 @@ watch(selectedId, (id) => {
     <!-- ───────────────────────── 顶部工具条 ───────────────────────── -->
     <div class="map-topbar">
       <!--
-        点位关系层：**图例与筛选是同一个东西**。
-        四个格子既是"这一片现在什么情况"的答案，也是筛选器 ——
-        管理员一眼看到 45 / 1 / 1 / 15，再点其中一格把不关心的变暗，不用去别处找开关。
+        点位关系层：开关 + 「全部 N」。
+
+        四态的**主题（4 个符号、4 个名字、4 个数字）已经全部搬进左下角图例**。
+        原因（v2.10.1）：同一份数据在顶栏和画布角上各讲一遍，1440px 下顶栏实测
+        被这五格吃掉 593px（41%）、scrollWidth 1448 已经横向溢出；
+        而它跟图例是一模一样的四个符号。合成一处之后：
+          · **符号长什么样、叫什么、有多少个** → 图例（那里本来就在解释颜色）
+          · **只看某一类** → 点图例项（图例项就是筛选器）
+          · **回到全部** → 点这里，或再点一次同一个图例项
+        顶栏这个「全部 N」留着是因为筛过之后必须有一个"看得见的退路"，
+        而那时图例里被筛中的那项已经变成高亮态、不再是"全部"的语义了。
         关掉开关就回到原来的"有人 / 空闲"两态（原来的三个统计卡）。
       -->
       <div class="stats rel-stats">
@@ -1949,27 +2000,15 @@ watch(selectedId, (id) => {
           关系层
         </button>
 
-        <template v-if="relLayer">
-          <button
-            class="rstat all"
-            :class="{ active: relFilter === 'all' }"
-            @click="setRelFilter('all')"
-          >
-            全部 {{ stats.total }}
-          </button>
-          <button
-            v-for="r in relStats"
-            :key="r.key"
-            class="rstat"
-            :class="[r.key, { active: relFilter === r.key }]"
-            :title="`${r.label} —— ${r.hint}`"
-            @click="setRelFilter(r.key)"
-          >
-            <span class="rg">{{ r.glyph }}</span>
-            <span class="rk">{{ r.short }}</span>
-            <span class="rv">{{ r.count }}</span>
-          </button>
-        </template>
+        <button
+          v-if="relLayer"
+          class="rstat all"
+          :class="{ active: relFilter === 'all' }"
+          :title="relFilter === 'all' ? '当前显示全部点位' : '取消筛选，显示全部点位'"
+          @click="setRelFilter('all')"
+        >
+          全部 {{ stats.total }}
+        </button>
 
         <template v-else>
           <div class="stat">
@@ -2464,16 +2503,29 @@ watch(selectedId, (id) => {
 
         <div class="legend">
           <!--
-            图例与顶栏那四个格子是同一份数据的两种呈现：
-            顶栏管"筛选 + 数字"，这里管"这个符号长什么样"。
+            关系层图例 = **颜色说明 + 计数 + 筛选器**（三件事一处说）。
+            v2.10.1 起顶栏那四个格子并到了这里：原来同一份数据两处呈现，
+            顶栏在 1440px 下被撑到横向溢出，而图例本来就非存在不可。
             两处都走 `relStats`，不各写一份文案 —— 否则改了标签忘了改这里，
             图上就会出现一种颜色配一句对不上的说明。
           -->
           <template v-if="relLayer && !auditMode">
-            <div v-for="r in relStats" :key="r.key" class="it" :title="`${r.label} —— ${r.hint}`">
+            <button
+              v-for="r in relStats"
+              :key="r.key"
+              class="it pick"
+              :class="[r.key, { active: relFilter === r.key }]"
+              :title="
+                `${r.label} —— ${r.hint}（${
+                  relFilter === r.key ? '点一下取消筛选' : '点一下只看这一类'
+                }）`
+              "
+              @click="setRelFilter(r.key)"
+            >
               <span class="sw" :class="`rel-${r.key}`" />
               <span class="lg">{{ r.glyph }} {{ r.short }}</span>
-            </div>
+              <span class="cnt">{{ r.count }}</span>
+            </button>
           </template>
           <template v-else-if="stations.length">
             <div class="it"><span class="sw occ" />已分配</div>
@@ -2491,7 +2543,7 @@ watch(selectedId, (id) => {
             <template v-else-if="hasQuery && inferredOnlyIds.size && inferredOnlyIds.size === matchedIds.size">
               虚线框 = 按使用人推断的位置，不一定是这里
             </template>
-            <template v-else-if="relFilter !== 'all' && relLayer && !auditMode">点顶栏「全部」取消筛选</template>
+            <template v-else-if="relFilter !== 'all' && relLayer && !auditMode">再点一次同一个图例取消筛选</template>
             <template v-else-if="auditMode">点击点位可对单台设备盘点</template>
             <template v-else>点「编辑点位」后可拖动、增删、批量生成点位</template>
           </div>
@@ -2538,12 +2590,7 @@ watch(selectedId, (id) => {
           @mark="markAsset"
           @mark-station="markStation"
           @add-asset="openCreateOnStation"
-          @assets-changed="
-            (id) => {
-              loadAssets(id, true)
-              loadRelationCheck(id)
-            }
-          "
+          @assets-changed="onStationAssetsChanged"
           @relation-updated="onRelationUpdated"
           @relation-refresh="refreshRelationCheck"
           @relocate="openRelocation"
@@ -2668,32 +2715,9 @@ watch(selectedId, (id) => {
   transition: all 0.14s var(--ease); user-select: none;
 }
 .rstat:hover { border-color: #94a3b8; background: #f8fafc; }
-.rstat .rg { font-size: 11px; line-height: 1; }
-.rstat .rk { color: var(--ink-secondary); }
-.rstat .rv {
-  font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink);
-  min-width: 14px; text-align: right;
-}
-.rstat.all { color: var(--ink-secondary); }
-.rstat.all .rv { color: var(--ink); }
-.rstat.active { border-color: currentColor; }
-.rstat.active .rk, .rstat.active .rv { color: inherit; }
-
-/* 四态的"色"（选中态底色 + 文字色）。虚实线在 .ws 那边，这里只管色。 */
-.rstat.person_asset { color: #1d4ed8; }
-.rstat.person_none { color: #b45309; }
-.rstat.none_asset { color: #475569; }
-.rstat.none_none { color: #94a3b8; }
-.rstat.person_asset .rv { color: #1d4ed8; }
-.rstat.person_none .rv { color: #b45309; }
-.rstat.none_asset .rv { color: #475569; }
-.rstat.none_none .rv { color: #94a3b8; }
-.rstat.all { color: var(--ink-secondary); }
-.rstat.active { background: #f1f5f9; }
-.rstat.person_asset.active { background: #eff6ff; border-color: #93c5fd; }
-.rstat.person_none.active { background: #fffbeb; border-color: #fcd34d; }
-.rstat.none_asset.active { background: #f1f5f9; border-color: #cbd5e1; }
-.rstat.none_none.active { background: #fafafa; border-color: #e5e7eb; }
+/* 顶栏现在只剩「全部 N」这一格（四态已并进图例，见 .legend .it.pick） */
+.rstat.all { font-variant-numeric: tabular-nums; }
+.rstat.all.active { border-color: var(--line-strong); background: #f1f5f9; color: var(--ink); }
 
 .vline { width: 1px; height: 28px; background: var(--line); margin: 0 2px; flex: none; }
 
@@ -3255,7 +3279,10 @@ watch(selectedId, (id) => {
   position: absolute; left: 20px; bottom: 20px; z-index: 50;
   background: rgba(255, 255, 255, 0.92); backdrop-filter: blur(12px);
   border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px;
-  display: flex; align-items: center; gap: 14px; box-shadow: var(--sh-md);
+  /* 间距 10（原 14）：画布宽 890（1280 屏 + 390 侧栏）时 `max-width: calc(100% - 40px)`
+     会把图例卡在 850px，而四态并进来之后内容实测 854px —— 差 4px 就折成两行。
+     14→10 省下 16px，留 12px 余量。**别再往回调**，除非同时减掉别处的宽度。 */
+  display: flex; align-items: center; gap: 10px; box-shadow: var(--sh-md);
   font-size: 12px; color: var(--ink-secondary); flex-wrap: wrap; max-width: calc(100% - 40px);
 }
 .legend .it { display: flex; align-items: center; gap: 6px; }
@@ -3273,6 +3300,38 @@ watch(selectedId, (id) => {
 .legend .sw.rel-none_asset { background: #f8fafc; border: 1px solid #cbd5e1; }
 .legend .sw.rel-none_none { background: #fafafa; border: 1px dotted #e2e8f0; }
 .legend .lg { white-space: nowrap; }
+
+/* ───────────── 关系层图例项 = 筛选器（v2.10.1 从顶栏并过来）─────────────
+   一处说一件事：符号长什么样、叫什么、有多少个、点它筛掉别的。
+   顶栏原来那五格（关系层 + 全部 + 四态）在 1440px 下吃掉 41% 宽度并横向溢出，
+   而这四格跟这里图上是一模一样的四个符号。
+
+   ⚠️ 用 `<button>` 是为了键盘可达（Tab 能到、回车能按），
+   但浏览器给按钮的默认边框/字体/内边距必须显式清掉，
+   否则它会比旁边那几个 `<div class="it">`（盘点图例）高出一截、字号也不一样。
+   ---------------------------------------------------------------------- */
+.legend .it.pick {
+  border: 1px solid transparent; background: transparent;
+  padding: 2px 6px; border-radius: 7px;
+  font: inherit; color: inherit; cursor: pointer;
+  transition: background 0.14s var(--ease), border-color 0.14s var(--ease);
+}
+.legend .it.pick:hover { background: rgba(15, 23, 42, 0.055); }
+.legend .it.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.legend .it.pick .cnt {
+  font-weight: 700; font-variant-numeric: tabular-nums;
+  color: var(--ink); margin-left: 1px;
+}
+/* 选中态沿用原来顶栏那格的四个色，但底色/描边各深一档：
+   浅灰底 + 浅灰边在画布上看起来像"禁用"，而这里必须一眼看出"筛选中"。
+   文字色一律用深一档的那个 —— `none_none` 用 #475569 而不是地图上的 #94a3b8，
+   因为"被筛中的是哪一类"必须读得清。 */
+.legend .it.pick.active { border-color: currentColor; font-weight: 600; }
+.legend .it.pick.person_asset.active { background: #dbeafe; color: #1e40af; border-color: #3b82f6; }
+.legend .it.pick.person_none.active { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
+.legend .it.pick.none_asset.active { background: #e2e8f0; color: #334155; border-color: #94a3b8; }
+.legend .it.pick.none_none.active { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
+.legend .it.pick.active .cnt { color: inherit; }
 .legend .it.hint {
   margin-left: 4px; padding-left: 14px; border-left: 1px solid var(--line); color: var(--ink-muted);
 }
@@ -3391,14 +3450,11 @@ watch(selectedId, (id) => {
   .stat .v { font-size: 15px; }
   .stat .k { font-size: 10px; }
 
-  /* 关系层：自己占满一行、允许折行。四个格子在 390px 里横排必然超宽，
-     与其让它们被裁（用户根本不知道还有「无人·有资产」这一类），
-     不如让这一行诚实地折成两行 —— 与盘点 chips 当初同一个理由。 */
-  .rel-stats { flex: 1 1 100%; flex-wrap: wrap; gap: 4px; }
+  /* 关系层：v2.10.1 只剩「关系层 + 全部 N」两格（四态并进了图例），
+     390px 里横排放得下，不再需要独占一行折两行 —— 那正是这次合并省下来的地方。 */
+  .rel-stats { flex: none; flex-wrap: nowrap; gap: 4px; }
   .rel-toggle { height: 26px; padding: 0 8px; font-size: 11px; }
   .rstat { height: 26px; padding: 0 7px; font-size: 10.5px; gap: 4px; }
-  .rstat .rg { font-size: 10px; }
-  .rstat .rv { min-width: 10px; }
 
   /* 搜索：与统计同行。窄屏下它是唯一的自由项，所以给 min-width 兜底别被压没。
      ⚠️ **聚焦时不再变宽**（原来 `flex-basis: 150px`）：实测 390×844 上聚焦一次
@@ -3497,6 +3553,10 @@ watch(selectedId, (id) => {
   /* 提示句独占一行 —— 宽屏那根分隔竖线是在"同行并排"时才有意义的，
      窄屏上它只会和色块抢宽度、把整块挤成三行。 */
   .legend .it.hint { flex: 1 1 100%; margin-left: 0; padding-left: 0; border-left: none; }
+
+  /* 关系层图例项在窄屏上再瘦一圈：这一档 4 项本来就折两行，
+     少这圈内边距也不会少一行，但能让"符号 + 名字 + 数字"贴得更紧、不显散。 */
+  .legend .it.pick { padding: 1px 3px; }
 
   /* 图上悬浮的"加载中"往下让一点，别和左上角的图例打架 */
   .map-loading { top: auto; bottom: calc(min(58%, 460px) + 12px); }

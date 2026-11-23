@@ -44,6 +44,7 @@ import { hasOwner, iconOf, orDash, statusMeta, typeIcon, userLabel } from '@/uti
 import { holdingCategoryIcon } from '@/utils/light'
 import RelationCheckCard from '@/components/RelationCheckCard.vue'
 import LinkSuggestDialog from '@/components/LinkSuggestDialog.vue'
+import StationAssetPickerDialog from '@/components/StationAssetPickerDialog.vue'
 import {
   brandModel,
   facingLabel,
@@ -90,6 +91,26 @@ const router = useRouter()
 
 const busy = computed(() => Boolean(props.station))
 const saving = ref(false)
+
+/**
+ * 「挂入已有设备」弹窗开合。
+ *
+ * 挂完不在这里自己重拉列表 —— 统一交给 `assets-changed`，让父组件同时刷新
+ * 点位资产、关系核对、以及地图（`asset_count` 变了，四态颜色和侧栏"绑定资产 N 台"
+ * 都跟着变）。少刷一处就会出现"清单里 3 台、地图上还是 2 台"的自相矛盾画面。
+ */
+const pickerOpen = ref(false)
+
+function onBound() {
+  pickerOpen.value = false
+  if (props.station) emit('assets-changed', props.station.id)
+}
+
+/** 弹窗里"一台无点位设备都没有"的出路：接回「新建一台设备挂到这里」 */
+function onPickerCreate() {
+  pickerOpen.value = false
+  if (props.station) emit('add-asset', props.station.id)
+}
 
 /* ---- 表单：改使用人 / 编码 ---- */
 const codeInput = ref('')
@@ -448,31 +469,6 @@ async function markAbnormal(row: MapInventoryAsset) {
   emit('mark', row.asset_id, 'abnormal', note)
 }
 
-/**
- * 跳去资产台账。**带上当前点位的使用人作为筛选** —— 这样从某个使用人的点位点进去，
- * 看到的就是"那个人的设备"，少一步手动筛选。
- *
- * 不带筛选的两种情况，都是有意的：
- *   - 点位**没有使用人**（空闲点位）：没有可筛的名字，只能给全量台账
- *   - 使用人写的是 `/`、`公用` 这类**占位符**：它出现在台账里会筛出一堆
- *     不属于任何人的设备，反而误导。用 `hasOwner()` 统一判断（`/` 和空值都算没归属）
- *
- * 注意筛选值走 URL 的 `user_name`，与台账页自己的筛选参数**同一个 key**
- * （见 `AssetListView.readStateFromQuery`），所以进去之后筛选框里会正常显示这个条件，
- * 用户可以直接 × 掉或改成别人 —— 不是一个只读的隐藏过滤。
- */
-function openLedger() {
-  const q = new URLSearchParams()
-  const owner = (props.station?.user_name || '').trim()
-  if (owner && hasOwner(owner)) q.set('user_name', owner)
-  if (props.taskId) q.set('task', String(props.taskId))
-  // ⚠️ back 的值**不要在这里 encodeURIComponent**：URLSearchParams.toString()
-  // 已经会把它整体编码一次，再编一次会变成 back=%252Fmap，
-  // 台账页解出来是字面的 "%2Fmap" 而不是 "/map"，返回按钮就废了。
-  q.set('back', `/map${props.taskId ? `?task=${props.taskId}` : ''}`)
-  router.push(`/?${q.toString()}`)
-}
-
 /** 跳去轻资产台账（登记 / 查看配件用）。地图上不画轻资产对象，这里只是入口 */
 function openLightLedger() {
   router.push('/light')
@@ -665,14 +661,25 @@ function dash(v: string | null | undefined): string {
         </div>
 
         <!--
-          「挂设备到点位」走的是「新增一台设备并直接指定点位」这条路。
-          反过来做（给点位挑一台已有设备）就得在弹窗里塞一个带筛选分页的设备选择器，
-          等于把台账再写一遍 —— 所以宁可多一个按钮。
-          已经有设备的人用不着它，去台账编辑那台设备即可。
+          两个入口，**名字必须各自说清自己干什么**（本项目反复踩过这条）：
+
+            · 挂入已有设备 = 从台账里挑**没有点位**的设备挂过来。候选集只有
+              `workstation_id IS NULL` 那一小撮（真库 22 台），不重复台账的多轴筛选，
+              所以决策 44 当初拒掉的"把台账再写一遍"在这里不成立 —— 决策 107 修订了它的范围。
+            · 新建一台设备 = 台账里还没有这台机器，先建再落位（跳台账页，借道 ?new&workstation）。
+
+          盘点模式下**两个都不给**：盘点任务的 `inventory_items` 是建任务时的快照，
+          中途挂进来的设备不进分母，会出现"点位 3 台、只盘了 2 台却显示已盘"的假绿。
+          补录走盘点页的「补录设备进盘点范围」。
         -->
-        <button class="add-asset-btn" @click="emit('add-asset', station!.id)">
-          ＋ 给这个点位挂一台新设备
-        </button>
+        <template v-if="!auditMode">
+          <button class="add-asset-btn pick" @click="pickerOpen = true">
+            ⇥ 挂入已有设备（只列没点位的）
+          </button>
+          <button class="add-asset-btn" @click="emit('add-asset', station!.id)">
+            ＋ 新建一台设备挂到这里
+          </button>
+        </template>
 
         <div v-if="assets.length" class="asset-plain-list">
           <div v-for="asset in assets" :key="asset.id" class="plain-row">
@@ -720,8 +727,15 @@ function dash(v: string | null | undefined): string {
         </div>
 
         <div v-else-if="!assetsLoading" class="none">
-          该点位暂无绑定资产。<br />
-          到<a @click="openLedger">资产台账</a>里编辑设备，把「所在点位」选上它就会出现在这里。
+          <template v-if="auditMode">
+            该点位暂无绑定资产。<br />
+            盘点中途发现漏录的机器，去盘点页点「补录设备进盘点范围」。
+          </template>
+          <template v-else>
+            该点位暂无绑定资产。<br />
+            点上面的「挂入已有设备」从台账里挑一台没点位的，<br />
+            或「新建一台」把刚买的机器录进来。
+          </template>
         </div>
       </div>
 
@@ -864,6 +878,14 @@ function dash(v: string | null | undefined): string {
         </div>
       </div>
     </div>
+
+    <!-- 挂入已有设备：只从「没有点位」的资产里挑（决策 107） -->
+    <StationAssetPickerDialog
+      v-model="pickerOpen"
+      :station="station"
+      @bound="onBound"
+      @create="onPickerCreate"
+    />
 
     <!-- 关联操作建议：填人（无→有）/ 清人（有→无）两个方向共用面板，语义分开 -->
     <LinkSuggestDialog
@@ -1046,6 +1068,11 @@ function dash(v: string | null | undefined): string {
   font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.16s;
 }
 .add-asset-btn:hover { border-color: #2563eb; color: #2563eb; background: #eff6ff; }
+
+/* 「挂入已有设备」是主路径（多数情况是"设备已经在库，只是没落位"），
+   用实线边框 + 蓝字；下面「新建一台」保持虚线，两个入口视觉上不打架 */
+.add-asset-btn.pick { border-style: solid; border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; }
+.add-asset-btn.pick:hover { border-color: #2563eb; background: #dbeafe; color: #1d4ed8; }
 
 .asset-plain-list { display: flex; flex-direction: column; gap: 8px; }
 .plain-row {
