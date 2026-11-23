@@ -40,6 +40,11 @@ const form = ref({
 const saving = ref(false)
 
 const isEdit = computed(() => props.category !== null)
+/** 提交中要把动作说出来，光转圈用户不知道在保存还是在创建 */
+const submitLabel = computed(() => {
+  const verb = isEdit.value ? '保存' : '创建'
+  return saving.value ? `${verb}中…` : verb
+})
 
 watch(
   () => props.modelValue,
@@ -170,14 +175,19 @@ async function save() {
 
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="saving" @click="save">
-        {{ isEdit ? '保存' : '创建' }}
+      <el-button class="submit-btn" type="primary" :loading="saving" @click="save">
+        {{ submitLabel }}
       </el-button>
     </template>
   </el-dialog>
 </template>
 
 <style scoped>
+/* "保存 / 保存中…" 切换时宽度不跳 */
+.submit-btn {
+  min-width: 92px;
+}
+
 .grid-3 {
   display: grid;
   grid-template-columns: 1fr 1fr 0.8fr;

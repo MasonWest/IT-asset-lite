@@ -129,6 +129,11 @@ const {
 } = useFreeTextOptions(() => props.users)
 
 const isEdit = computed(() => Boolean(props.asset))
+/** 提交中要把动作说出来，光转圈用户不知道在保存还是在创建 */
+const submitLabel = computed(() => {
+  const verb = isEdit.value ? '保存' : '创建'
+  return saving.value ? `${verb}中…` : verb
+})
 const title = computed(() => (isEdit.value ? `编辑资产 ${props.asset?.asset_code ?? ''}` : '新增资产'))
 
 const statusOptions: { value: AssetStatus; label: string }[] = [
@@ -412,8 +417,8 @@ function close() {
     <template #footer>
       <div style="display: flex; justify-content: flex-end; gap: 8px">
         <el-button @click="close">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submit">
-          {{ isEdit ? '保存' : '创建' }}
+        <el-button class="submit-btn" type="primary" :loading="saving" @click="submit">
+          {{ submitLabel }}
         </el-button>
       </div>
     </template>
@@ -421,6 +426,11 @@ function close() {
 </template>
 
 <style scoped>
+/* "保存 / 保存中…" 切换时宽度不跳，底部按钮组就不会左右晃一下 */
+.submit-btn {
+  min-width: 92px;
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

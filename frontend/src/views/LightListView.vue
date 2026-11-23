@@ -31,6 +31,7 @@ import AppIcon from '@/components/AppIcon.vue'
 import LightCategoryDialog from '@/components/LightCategoryDialog.vue'
 import LightImportDialog from '@/components/LightImportDialog.vue'
 import { apiMessage, lightApi } from '@/api'
+import { useSkeleton } from '@/composables/useSkeleton'
 import { appState } from '@/stores/app'
 import type { LightCategory, LightSummary } from '@/types'
 import { holderIconName, lightCategoryIcon } from '@/utils/light'
@@ -39,6 +40,11 @@ const router = useRouter()
 
 const loading = ref(false)
 const rows = ref<LightCategory[]>([])
+/**
+ * 首屏骨架（与资产台账同一套）：只在屏幕上还没有内容时出场。
+ * 必须解构成顶层 ref —— 模板只自动解包顶层 ref，写成对象属性拿到的是 Ref 本身（恒真）。
+ */
+const { visible: skeletonVisible } = useSkeleton(loading, () => !rows.value.length)
 const total = ref(0)
 const summary = ref<LightSummary | null>(null)
 const viewMode = ref<'card' | 'table'>('card')
@@ -58,8 +64,13 @@ const dialogOpen = ref(false)
 const editing = ref<LightCategory | null>(null)
 const importOpen = ref(false)
 
-async function load() {
-  loading.value = true
+/**
+ * quiet = 静默刷新：不盖遮罩、不清空当前内容，两个请求回来直接换数据。
+ * 保存 / 停用 / 导入之后的刷新必须用它 —— 一次成功的操作不该看起来像整页重载。
+ */
+async function load(opts: { quiet?: boolean } = {}) {
+  const quiet = opts.quiet === true
+  if (!quiet) loading.value = true
   try {
     const [pageRes, sumRes] = await Promise.all([
       lightApi.categories({
@@ -76,7 +87,7 @@ async function load() {
   } catch (error) {
     ElMessage.error(apiMessage(error))
   } finally {
-    loading.value = false
+    if (!quiet) loading.value = false
   }
 }
 
@@ -118,7 +129,7 @@ async function deactivate(row: LightCategory) {
   try {
     await lightApi.deactivateCategory(row.id, { operator: appState.operator || null, force: busy })
     ElMessage.success(`已停用「${row.name}」`)
-    void load()
+    void load({ quiet: true })
   } catch (error) {
     ElMessage.error(apiMessage(error))
   }
@@ -191,7 +202,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div>
+  <div class="light-view">
     <div class="page-head">
       <div>
         <h1>轻资产</h1>
@@ -273,7 +284,35 @@ onMounted(load)
     </div>
 
     <!-- 卡片网格（默认），与「资产台账」同一套视觉语言 -->
-    <div v-if="viewMode === 'card'" v-loading="loading" class="light-grid">
+    <!-- 遮罩只在「屏幕上已经有内容」时用；首屏空网格交给下面的骨架 -->
+    <div v-if="viewMode === 'card'" v-loading="loading && rows.length > 0" class="light-grid">
+      <!-- 首屏骨架：复用资产台账的原语（.sk-bar / .sk-block），高度按轻资产卡实测 280px 对齐。
+           轻资产品类通常只有几个，摆一排（4 个）就够表达「在加载」，摆多了数据到达时会「缩水」 -->
+      <div
+        v-for="i in skeletonVisible ? 4 : 0"
+        :key="`lsk-${i}`"
+        class="skeleton-card light-sk"
+        aria-hidden="true"
+      >
+        <div class="sk-head">
+          <div class="sk-block" />
+          <div class="sk-head-lines">
+            <div class="sk-bar w-72 tall" />
+            <div class="sk-bar w-40" />
+          </div>
+        </div>
+        <div class="sk-nums">
+          <div class="sk-num" />
+          <div class="sk-num" />
+        </div>
+        <div class="sk-meta">
+          <div class="sk-bar w-32" />
+          <div class="sk-bar w-72" />
+        </div>
+        <div class="sk-foot">
+          <div class="sk-bar w-40" />
+        </div>
+      </div>
       <article
         v-for="row in rows"
         :key="row.id"
@@ -344,7 +383,8 @@ onMounted(load)
         </div>
       </article>
 
-      <button class="light-card add-card" @click="openCreate">
+      <!-- 骨架期间先别摆「新增品类」：此刻用户该等的是内容，不是去建品类 -->
+      <button v-if="!skeletonVisible" class="light-card add-card" @click="openCreate">
         <AppIcon name="plus" :size="22" />
         <span>新增品类</span>
       </button>
@@ -460,14 +500,14 @@ onMounted(load)
         :page-sizes="[20, 50, 100]"
         layout="total, sizes, prev, pager, next"
         background
-        @current-change="load"
+        @current-change="() => load()"
         @size-change="onFilterChange"
       />
     </div>
 
-    <LightCategoryDialog v-model="dialogOpen" :category="editing" @saved="load" />
+    <LightCategoryDialog v-model="dialogOpen" :category="editing" @saved="() => load({ quiet: true })" />
 
-    <LightImportDialog v-model="importOpen" @imported="load" />
+    <LightImportDialog v-model="importOpen" @imported="() => load({ quiet: true })" />
   </div>
 </template>
 
@@ -547,12 +587,23 @@ onMounted(load)
   border-radius: var(--radius);
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+  transition: border-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out),
+    transform var(--dur) var(--ease-out);
 }
 .light-card:hover {
   border-color: var(--border-strong);
   box-shadow: var(--shadow-md);
   transform: translateY(-2px);
+}
+/*
+  真卡 hover 跟资产台账同一档反馈：边框转浅蓝 + 极淡蓝柔光。
+  用 :not(.add-card) 是因为「+ 新增品类」共用 .light-card，而它是虚线占位卡，
+  加蓝光会让人误以为是一张可进入的实体品类卡。
+  渐变环本体在 main.css（.light-card::after，与 .asset-card 共用）。
+*/
+.light-card:not(.add-card):hover {
+  border-color: #b9ccff;
+  box-shadow: var(--shadow-md), 0 4px 18px rgba(51, 112, 255, 0.1);
 }
 
 .light-card .top {
@@ -869,5 +920,83 @@ onMounted(load)
   display: flex;
   justify-content: flex-end;
   margin-top: 14px;
+}
+/* ==========================================================================
+   排版与质感试点层（仅本页，作用域 .light-view）
+   --------------------------------------------------------------------------
+   只做两件事：把「逐次微调攒出来的半档值」收回成一套阶梯；让白卡在浅灰底上
+   有可感知的浮起层次。不改设计意图、不动布局结构、不碰全局 token，
+   所以整段删掉就能完全回到改造前。
+   ========================================================================== */
+
+/* ── 1. 字号阶梯：14.5 / 12.5 归位 ─────────────────────────────
+   本页原本有 10 个字号（11/11.5/12/12.5/13/14/14.5/20/24/26），
+   其中三对只差 0.5px，肉眼分不出却各自要维护。
+   11 与 11.5 保留：一个是徽章胶囊、一个是字段名，属两种语义。 */
+.light-view .light-card .name {
+  font-size: 15px;
+  line-height: 20px;
+}
+.light-view .light-card .more {
+  font-size: 12px;
+}
+.light-view .lk {
+  font-size: 13px;
+}
+
+/* ── 2. 行高按角色定，不再一律继承 1.6 ─────────────────────────
+   1.6 适合正文；套在 12px 规格行上偏松，套在 20px 数字上则撑高卡片。 */
+.light-view .light-card .spec {
+  line-height: 18px;
+}
+.light-view .light-card .nums .lbl {
+  line-height: 16px;
+}
+
+/* ── 3. 间距对齐 4pt 网格 ─────────────────────────────────────
+   13 / 11 / 7 / 3 这类值是「看着调一点」攒下来的。
+   单看都没问题，但同一张卡里出现四种节奏，整体就显得不干净。 */
+.light-view .light-card .nums {
+  margin: 12px 0;
+  padding: 12px;
+}
+.light-view .light-card .foot {
+  margin-top: 12px;
+}
+.light-view .lk {
+  padding: 4px 8px;
+}
+.light-view .page-head {
+  margin-bottom: 20px;
+}
+
+/* ── 4. 阴影分层：静息状态也有「浮起一层」 ─────────────────────
+   原来白卡只有 1px 边框、完全没有阴影，压在 #f5f6f7 上等于贴平了。
+   分两级：贴边的紧影交代厚度，8px 的柔影交代高度。
+   阴影不参与布局，也不影响任何点击与命中区域。 */
+.light-view .light-card {
+  box-shadow: 0 1px 2px rgba(31, 35, 41, 0.04), 0 2px 8px rgba(31, 35, 41, 0.035);
+}
+.light-view .light-card:not(.add-card):hover {
+  box-shadow: 0 1px 2px rgba(31, 35, 41, 0.05), 0 8px 24px rgba(31, 35, 41, 0.07),
+    0 4px 18px rgba(51, 112, 255, 0.1);
+}
+
+/* 统计卡要单独写三个状态：它靠 box-shadow 表达「hover 浮起」和「当前选中的筛选」。
+   本层选择器特异性比全局高，只写静息态会把这两个反馈一起压掉。
+
+   ⚠️ 选中类名是 .on，不是 .active（.active 只有资产台账在用）。
+   而且 .on 在改之前全项目没有任何 CSS 规则 —— 点了统计卡等于没有反馈，
+   这是既有缺口，顺手在这里补上；不想要的话单独删掉这一条即可。 */
+.light-view .light-stat {
+  box-shadow: 0 1px 2px rgba(31, 35, 41, 0.04), 0 2px 8px rgba(31, 35, 41, 0.03);
+}
+.light-view .light-stat:hover {
+  box-shadow: 0 1px 2px rgba(31, 35, 41, 0.05), 0 6px 18px rgba(31, 35, 41, 0.06);
+}
+.light-view .light-stat.on {
+  /* 口径与 .stat-card.active 一致：主色描边 + 3px 主色淡环 */
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
 }
 </style>

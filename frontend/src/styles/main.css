@@ -23,6 +23,21 @@
   --shadow-md: 0 4px 20px rgba(31, 35, 41, 0.09);
   --appbar-h: 56px;
 
+  /*
+    动效 token：本轮新增的交互一律引用这里，别再各处硬编码时长/曲线。
+    --ease-out 是克制平滑（大部分状态切换用）；
+    --ease-spring 带回弹，只给「按压 / 卡片点亮」这类短促动作，别用于大面积位移。
+  */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --dur-slow: 260ms;
+
+  /* 键盘焦点与输入聚焦共用的主色低透明度环 */
+  --ring: rgba(51, 112, 255, 0.28);
+  --ring-soft: rgba(51, 112, 255, 0.12);
+
   /* Element Plus 主题变量对齐飞书蓝 */
   --el-color-primary: #3370ff;
   --el-color-primary-light-3: #7098ff;
@@ -151,7 +166,18 @@ h4 {
   color: var(--text-2);
   font-size: 14px;
   white-space: nowrap;
-  transition: background 0.15s, color 0.15s;
+  transition: background var(--dur) var(--ease-out), color var(--dur) var(--ease-out);
+}
+
+/*
+  导航的选中反馈用「局部过渡」而不是共享滑块。
+  理由：nav 是 overflow-x:auto 的可滚动容器，链接宽度随文案变化（还挂着一个角标），
+  共享滑块需要 JS 量 offsetLeft/width 并在滚动、缩放、字体加载后重测 —— 复杂度换不来等价收益。
+  选中项的浅蓝胶囊保留，只把过渡交给统一 token。
+*/
+.appbar nav a:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .appbar nav a:hover {
@@ -337,7 +363,8 @@ main.page-host.page-host--flush {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+  transition: border-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out),
+    transform var(--dur) var(--ease-out);
 }
 
 .stat-card:hover {
@@ -439,7 +466,26 @@ main.page-host.page-host--flush {
   color: var(--text-2);
   cursor: pointer;
   font-family: inherit;
-  transition: background 0.15s, color 0.15s;
+  transition: background var(--dur) var(--ease-out), color var(--dur) var(--ease-out),
+    box-shadow var(--dur) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+/*
+  视图切换（卡片 / 表格）刻意**不用**共享滑动滑块：
+  这个组件在 4 个页面复用、按钮数 2～7 个不等、文案宽度也不同，
+  一个按百分比定位的滑块在这些页面里必然错位。局部过渡同样能给出清晰反馈，且零 JS。
+*/
+.view-toggle button:hover:not(.on) {
+  color: var(--text-1);
+}
+
+.view-toggle button:active {
+  transform: scale(0.97);
+}
+
+.view-toggle button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 .view-toggle button.on {
@@ -459,6 +505,7 @@ main.page-host.page-host--flush {
 }
 
 .asset-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -467,13 +514,207 @@ main.page-host.page-host--flush {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   cursor: pointer;
-  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+  transition: border-color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out),
+    transform var(--dur) var(--ease-out);
+}
+
+/*
+  重点卡片微光边框 —— 资产台账与轻资产共用同一套，别只改一处（两页观感必须一致）。
+  做法是 1px 遮罩环：::after 只保留 padding 那圈像素，不覆盖卡片内容，
+  且 pointer-events:none 不参与命中。默认 opacity:0 完全静止，
+  只在「精确指针」hover 时淡入，不产生任何持续运行的动画。
+
+  两种卡片的样式定义不在一处（.asset-card 在本文件，.light-card 在 LightListView
+  的 scoped 样式里），所以这里统一补 position:relative —— scoped 里没写过这条，
+  不会覆盖任何东西；漏了它 ::after 会相对更外层定位，环就画歪。
+*/
+.asset-card,
+.light-card {
+  position: relative;
+}
+
+.asset-card::after,
+.light-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: linear-gradient(
+    135deg,
+    rgba(51, 112, 255, 0.75),
+    rgba(122, 167, 255, 0.3) 45%,
+    rgba(51, 112, 255, 0.1)
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease-out);
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .asset-card:hover::after,
+  .light-card:hover::after {
+    opacity: 1;
+  }
+}
+
+/* 排除项都有各自的语义，不该叠这层蓝光：
+   套装卡要保留左侧紫色条；「+ 新增品类」是虚线框，蓝环会让它看起来像可点中的实体卡。 */
+.asset-card.is-bundle::after,
+.light-card.add-card::after {
+  content: none;
 }
 
 .asset-card:hover {
-  border-color: #c9d3e8;
-  box-shadow: var(--shadow-md);
+  /* 边框本身也浅蓝一下：遮罩环是「细节」，这条才是「一眼看得见」的反馈 */
+  border-color: #b9ccff;
+  box-shadow: var(--shadow-md), 0 4px 18px rgba(51, 112, 255, 0.1);
   transform: translateY(-2px);
+}
+
+/* ── 首屏骨架 ────────────────────────────────────────────────
+   只用来替掉「Element Plus 整块白遮罩」：加载时先把网格的形状占住，
+   数据回来直接换成真卡片。它不是装饰，所以没有 hover、没有 pointer 事件。 */
+.skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 16px;
+  /* 真卡在桌面 4 列下稳定在 241px（网格拉伸 + 内容同构），骨架对齐它，数据到达时几乎不位移。
+     卡片上的保修行已移除，这里跟着从 264 收到 241 —— 忘了改就会「加载完往上缩 23px」。
+     内容按自然顺序从上往下堆，底部留白比「均匀撑开」更像没加载完的卡。 */
+  min-height: 241px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.sk-bar {
+  height: 11px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  background: #eef1f5;
+}
+
+/* 图标块：和真卡左上角 40px 的 type-badge 对齐，数据到达时不会整块跳 */
+.sk-block {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: #eef1f5;
+}
+
+.sk-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.sk-head-lines {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 3px;
+}
+
+.sk-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sk-foot {
+  display: flex;
+  align-items: center;
+  /* 真卡的按钮行都贴底：资产卡用 margin-top:auto，轻资产卡靠 .who{flex:1} 撑。
+     骨架底部块不贴底的话，空白会出现在错误的位置（按钮下面），一眼就假。 */
+  margin-top: auto;
+}
+
+/* 轻资产卡的骨架：padding / 高度跟 .light-card 走（实测 280px），别套资产卡的 264 */
+.skeleton-card.light-sk {
+  padding: 14px;
+  min-height: 280px;
+  gap: 14px;
+}
+
+/* 「库存 / 已分配」两个数字块 */
+.sk-nums {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.sk-num {
+  height: 46px;
+  border-radius: 8px;
+  background: #eef1f5;
+}
+
+/* 轻资产卡的「当前分配」区吃掉剩余高度（对应 .light-card .who{flex:1}），按钮行才贴底 */
+.light-sk .sk-meta {
+  flex: 1;
+}
+
+/* 轻资产卡按钮行上面有一条分隔线，骨架也画上，否则数据到达时会多出一道线 */
+.light-sk .sk-foot {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.sk-bar.w-32 {
+  width: 32%;
+}
+
+/* 只给高度，宽度交给 w-* 组合，避免两条同特异性规则互相覆盖 */
+.sk-bar.tall {
+  height: 18px;
+}
+
+.sk-bar.w-40 {
+  width: 40%;
+}
+
+.sk-bar.w-56 {
+  width: 56%;
+}
+
+.sk-bar.w-72 {
+  width: 72%;
+}
+
+.sk-bar.w-90 {
+  width: 90%;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 流动感来自背景位移：小面积、只重绘、不触发重排 */
+  .sk-bar,
+  .sk-block,
+  .sk-num {
+    background-image: linear-gradient(90deg, #eef1f5 0%, #e3e8ef 50%, #eef1f5 100%);
+    background-size: 320% 100%;
+    animation: sk-shimmer 1.6s var(--ease-out) infinite;
+  }
+
+  @keyframes sk-shimmer {
+    0% {
+      background-position: 110% 0;
+    }
+    100% {
+      background-position: -110% 0;
+    }
+  }
 }
 
 .asset-card .top {
@@ -1183,4 +1424,85 @@ main.page-host.page-host--flush {
 .el-form-item__label {
   color: var(--text-2);
   font-size: 13px;
+}
+
+/* --------------------------------------------------------------------------
+   按钮交互状态：统一过渡 + 按压反馈 + 键盘焦点环
+   只作用于未禁用按钮；is-link / is-text 这类文字按钮不做位移，避免文字抖动。
+   -------------------------------------------------------------------------- */
+.el-button {
+  transition: background-color var(--dur) var(--ease-out), border-color var(--dur) var(--ease-out),
+    color var(--dur) var(--ease-out), box-shadow var(--dur) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
+}
+
+.el-button:not(.is-disabled):not(.is-link):not(.is-text):active {
+  transform: translateY(1px) scale(0.99);
+}
+
+/* 主按钮 hover 给一点辉光，克制到「几乎只是变亮」的程度 */
+.el-button--primary:not(.is-disabled):hover {
+  box-shadow: 0 4px 14px rgba(51, 112, 255, 0.26);
+}
+
+.el-button--primary:not(.is-disabled):active {
+  box-shadow: 0 2px 8px rgba(51, 112, 255, 0.22);
+}
+
+.el-button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.el-button.is-link:focus-visible,
+.el-button.is-text:focus-visible {
+  outline-offset: 1px;
+}
+
+/* 顶栏的操作人胶囊也是个按钮，键盘焦点要可见 */
+.operator-chip:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   输入框焦点环：内描边 + 柔和外环
+   ⚠️ 这里刻意**不加 `!important`**：Element Plus 的错误态选择器是
+   `.el-form-item.is-error .el-form-item__content .el-input__wrapper`（特异性 0,3,0），
+   天然高于本条的 0,2,0，所以错误红环会正常覆盖，校验样式不受影响。
+   -------------------------------------------------------------------------- */
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner {
+  transition: box-shadow var(--dur) var(--ease-out), border-color var(--dur) var(--ease-out);
+}
+
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus,
+.el-select__wrapper.is-focused {
+  box-shadow:
+    0 0 0 1px var(--primary) inset,
+    0 0 0 3px var(--ring-soft);
+}
+
+/* --------------------------------------------------------------------------
+   减少动态效果：只关掉本轮新增的「装饰性」过渡与按压位移，
+   不改 Element Plus 自身的功能性过渡（Dialog / Message 等不属于本轮范围）。
+   -------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  .appbar nav a,
+  .view-toggle button,
+  .el-button,
+  .el-input__wrapper,
+  .el-select__wrapper,
+  .el-textarea__inner,
+  .asset-card::after,
+  .light-card::after {
+    transition-duration: 0.01ms !important;
+  }
+
+  .el-button:not(.is-disabled):active,
+  .view-toggle button:active {
+    transform: none !important;
+  }
 }

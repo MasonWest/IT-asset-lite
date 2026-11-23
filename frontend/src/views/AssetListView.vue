@@ -8,9 +8,10 @@ import AssetFormDialog from '@/components/AssetFormDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
 import DeviceTypeDialog from '@/components/DeviceTypeDialog.vue'
 import { assetApi, downloadUrl, metaApi, transferApi } from '@/api'
+import { useSkeleton } from '@/composables/useSkeleton'
 import { appState, loadSystemInfo } from '@/stores/app'
 import type { Asset, AssetGroup, AssetQuery, FilterOptions } from '@/types'
-import { formatDate, iconOf, orDash, statusMeta, typeIcon } from '@/utils/format'
+import { iconOf, orDash, statusMeta, typeIcon } from '@/utils/format'
 import { matchByPinyin } from '@/utils/pinyin'
 
 const route = useRoute()
@@ -25,6 +26,14 @@ const loading = ref(false)
  * 表格视图忘了改"这种慢慢长歪的情况。
  */
 const groups = ref<AssetGroup[]>([])
+/**
+ * 首屏骨架：只在「屏幕上还什么都没有」时出场。
+ * 已经有数据时再刷新（翻页、筛选、保存后）会走原来的遮罩，不重画骨架 —— 否则每次操作都像重载页面。
+ *
+ * 必须解构成顶层 ref：模板只自动解包顶层 ref，写成 skeleton.visible 拿到的是 Ref 对象本身（恒真），
+ * 骨架就永远撤不掉。
+ */
+const { visible: skeletonVisible } = useSkeleton(loading, () => !groups.value.length)
 const total = ref(0)
 /** 聚合视图专用：命中筛选的明细台数 / 展开后的总台数 */
 const matchedTotal = ref(0)
@@ -86,6 +95,12 @@ const filters = reactive<{
 
 const page = ref(1)
 const pageSize = ref(24)
+const mobileFiltersOpen = ref(false)
+const mobileFilterCount = computed(() =>
+  Number(filters.device_type_ids.length > 0) + Number(!!filters.status) +
+  Number(!!filters.paired) + Number(filters.user_names.length > 0) +
+  Number(filters.locations.length > 0) + Number(!!filters.workstation),
+)
 
 /**
  * URL query ↔ 界面状态。
@@ -306,8 +321,13 @@ async function loadMeta() {
   meta.value = await metaApi.filters()
 }
 
-async function load() {
-  loading.value = true
+/**
+ * quiet = 静默刷新：不盖遮罩、不清空当前内容，请求回来直接换数据。
+ * 保存 / 删除之后的刷新必须用它 —— 一次成功的操作不该看起来像整页重载。
+ */
+async function load(opts: { quiet?: boolean } = {}) {
+  const quiet = opts.quiet === true
+  if (!quiet) loading.value = true
   try {
     const query: AssetQuery = {
       ...currentQuery(),
@@ -331,12 +351,12 @@ async function load() {
   } catch {
     /* 错误提示已由拦截器统一处理 */
   } finally {
-    loading.value = false
+    if (!quiet) loading.value = false
   }
 }
 
-async function refreshAll() {
-  await Promise.all([loadMeta(), load()])
+async function refreshAll(opts: { quiet?: boolean } = {}) {
+  await Promise.all([loadMeta(), load(opts)])
 }
 
 /** 关键字输入做防抖，避免每敲一个字都打一次接口 */
@@ -495,10 +515,13 @@ function goImport() {
 }
 
 async function onSaved(asset: Asset, mode: 'create' | 'update') {
-  await refreshAll()
   if (mode === 'create') {
+    // 新增后马上跳详情，本页会被卸载并在返回时按 URL 重新拉数据。
+    // 先 await 一次完整列表请求再跳，等于让用户白等一轮请求。
     await router.push({ path: `/asset/${asset.id}`, query: { back: backPath() } })
+    return
   }
+  await refreshAll({ quiet: true })
 }
 
 async function removeAsset(asset: Asset) {
@@ -513,7 +536,7 @@ async function removeAsset(asset: Asset) {
   }
   await assetApi.remove(asset.id, appState.operator)
   ElMessage.success('已删除')
-  await refreshAll()
+  await refreshAll({ quiet: true })
 }
 
 function onSelectionChange(rows: AssetGroup[]) {
@@ -612,16 +635,28 @@ onMounted(async () => {
 
 <template>
   <div>
-    <div class="page-head">
+    <div class="page-head asset-page-head">
       <div>
         <h1>IT 资产台账</h1>
         <p class="sub">{{ rangeText }} · 扫码即可查看任意设备的详情</p>
       </div>
-      <div class="head-actions">
+      <div class="head-actions desktop-actions">
         <el-button @click="typeDialogOpen = true">设备类型</el-button>
         <el-button @click="goLabels">打印标签</el-button>
         <el-button @click="openExport">导出</el-button>
         <el-button @click="goImport">批量导入</el-button>
+        <el-button type="primary" @click="openCreate">+ 新增资产</el-button>
+      </div>
+      <div class="mobile-actions">
+        <el-dropdown trigger="click">
+          <el-button>更多</el-button>
+          <template #dropdown><el-dropdown-menu>
+            <el-dropdown-item @click="typeDialogOpen = true">设备类型</el-dropdown-item>
+            <el-dropdown-item @click="goLabels">打印标签</el-dropdown-item>
+            <el-dropdown-item @click="openExport">导出</el-dropdown-item>
+            <el-dropdown-item @click="goImport">批量导入</el-dropdown-item>
+          </el-dropdown-menu></template>
+        </el-dropdown>
         <el-button type="primary" @click="openCreate">+ 新增资产</el-button>
       </div>
     </div>
@@ -630,7 +665,7 @@ onMounted(async () => {
       状态 / 点位统计：永远按设备明细算，点一下就是筛选（不受聚合视图影响）。
       「无点位资产」不是状态、是另一条轴，所以用 dim 区分 —— 见 statCards 的注释。
     -->
-    <div class="stat-row">
+    <div class="stat-row asset-stat-row">
       <div
         v-for="c in statCards"
         :key="`${c.dim}-${c.key}`"
@@ -651,7 +686,33 @@ onMounted(async () => {
     </div>
 
     <!-- 筛选栏 -->
-    <div class="filter-bar">
+    <div class="mobile-filter-bar">
+      <div class="mobile-search-row">
+        <el-input v-model="filters.keyword" placeholder="搜索编号、型号、使用人…" clearable />
+        <el-button :type="mobileFilterCount ? 'primary' : 'default'" plain @click="mobileFiltersOpen = true">
+          筛选<span v-if="mobileFilterCount"> · {{ mobileFilterCount }}</span>
+        </el-button>
+      </div>
+      <div class="mobile-filter-meta">
+        <span v-if="mobileFilterCount">已启用 {{ mobileFilterCount }} 项筛选</span>
+        <span v-else>{{ rangeText }}</span>
+        <button v-if="hasFilter" type="button" @click="resetFilters">重置筛选</button>
+        <label class="group-toggle"><el-switch v-model="groupedMode" size="small" /><span>套装</span></label>
+        <div class="view-toggle"><button :class="{ on: viewMode === 'card' }" @click="viewMode = 'card'">卡片</button><button :class="{ on: viewMode === 'table' }" @click="viewMode = 'table'">表格</button></div>
+      </div>
+    </div>
+    <el-drawer v-model="mobileFiltersOpen" title="筛选资产" direction="btt" size="auto" class="asset-filter-drawer">
+      <div class="mobile-filter-fields">
+        <label>设备类型<el-select v-model="filters.device_type_ids" multiple collapse-tags collapse-tags-tooltip placeholder="全部类型" clearable><el-option v-for="t in meta?.device_types ?? []" :key="t.id" :label="`${t.name}（${t.asset_count}）`" :value="t.id" /></el-select></label>
+        <label>状态<el-select v-model="filters.status" placeholder="全部状态" clearable><el-option v-for="s in statusOptions" :key="s.value" :label="s.label" :value="s.value" /></el-select></label>
+        <label>配对<el-select v-model="filters.paired" placeholder="全部配对状态" clearable><el-option v-for="p in pairedOptions" :key="p.value" :label="p.label" :value="p.value" /></el-select></label>
+        <label>使用人<el-select v-model="filters.user_names" multiple collapse-tags collapse-tags-tooltip placeholder="全部使用人" clearable filterable :filter-method="filterUsers" :reserve-keyword="false" @change="resetUserQuery" @visible-change="onUserVisibleChange"><el-option v-for="u in userOptions" :key="u" :label="u" :value="u" /></el-select></label>
+        <label>位置<el-select v-model="filters.locations" multiple collapse-tags collapse-tags-tooltip placeholder="全部位置" clearable filterable><el-option v-for="l in meta?.locations ?? []" :key="l" :label="l" :value="l" /></el-select></label>
+        <div v-if="filters.workstation" class="mobile-workstation">当前仅显示无点位资产 <button type="button" @click="filters.workstation = undefined">清除</button></div>
+      </div>
+      <template #footer><div class="mobile-drawer-actions"><el-button @click="resetFilters">重置</el-button><el-button type="primary" @click="mobileFiltersOpen = false">查看结果</el-button></div></template>
+    </el-drawer>
+    <div class="filter-bar desktop-filter-bar">
       <el-input
         v-model="filters.keyword"
         class="grow"
@@ -744,7 +805,32 @@ onMounted(async () => {
     </div>
 
     <!-- 卡片视图 -->
-    <div v-if="viewMode === 'card'" v-loading="loading" class="asset-grid">
+    <!-- 遮罩只在「屏幕上已经有内容」时用；首屏空网格交给下面的骨架，否则会先闪 180ms 白遮罩再切骨架 -->
+    <div v-if="viewMode === 'card'" v-loading="loading && groups.length > 0" class="asset-grid">
+      <!-- 首屏骨架：只在一条数据都还没有时出场地，数据到了就直接被真卡片换掉。
+           形状照着真卡摆（图标块 / 三行信息 / 底部按钮），高度也对齐 —— 真数据到达时不该整块往下跳 -->
+      <div
+        v-for="i in skeletonVisible ? 8 : 0"
+        :key="`sk-${i}`"
+        class="skeleton-card"
+        aria-hidden="true"
+      >
+        <div class="sk-head">
+          <div class="sk-block" />
+          <div class="sk-head-lines">
+            <div class="sk-bar w-72 tall" />
+            <div class="sk-bar w-40" />
+          </div>
+        </div>
+        <div class="sk-meta">
+          <div class="sk-bar w-90" />
+          <div class="sk-bar w-72" />
+          <div class="sk-bar w-56" />
+        </div>
+        <div class="sk-foot">
+          <div class="sk-bar w-32" />
+        </div>
+      </div>
       <article
         v-for="g in groups"
         :key="g.group_key"
@@ -796,12 +882,6 @@ onMounted(async () => {
             -->
             <span class="point-chip" :class="{ unset: !g.primary.workstation_code }">
               {{ g.primary.workstation_code ? `点位:${g.primary.workstation_code}` : '未设点位' }}
-            </span>
-          </div>
-          <div class="row">
-            <span class="ic"><AppIcon name="shield" :size="13" /></span>
-            <span class="val">
-              保修 {{ g.primary.warranty_until ? formatDate(g.primary.warranty_until) : '未登记' }}
             </span>
           </div>
           <div class="row">
@@ -996,7 +1076,7 @@ onMounted(async () => {
         :total="total"
         layout="prev, pager, next, jumper"
         background
-        @current-change="load"
+        @current-change="() => load()"
       />
     </div>
 
@@ -1060,6 +1140,18 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.mobile-actions, .mobile-filter-bar { display: none; }
+.mobile-filter-fields { display: grid; gap: 16px; }
+.mobile-filter-fields label { display: grid; gap: 6px; color: var(--text-2); font-size: 13px; }
+.mobile-filter-fields :deep(.el-select) { width: 100%; }
+.mobile-workstation { color: var(--text-2); font-size: 13px; }
+.mobile-workstation button, .mobile-filter-meta > button { border: 0; background: none; color: var(--primary); padding: 0; cursor: pointer; }
+.mobile-drawer-actions { display: flex; }
+.mobile-drawer-actions .el-button:last-child { flex: 1; }
+:global(.asset-filter-drawer.el-drawer) { max-height: 85dvh; border-radius: 20px 20px 0 0; }
+:global(.asset-filter-drawer .el-drawer__header) { margin-bottom: 0; padding: 20px 20px 12px; color: #1f2329; font-weight: 600; }
+:global(.asset-filter-drawer .el-drawer__body) { padding: 8px 20px 16px; }
+:global(.asset-filter-drawer .el-drawer__footer) { padding: 12px 20px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid #eef0f3; }
 /* 没有配对关系时压暗一点，避免「不参与配对」这种信息抢视线 */
 .asset-card .meta .row .val.muted {
   color: var(--text-3);
@@ -1213,6 +1305,24 @@ onMounted(async () => {
 }
 
 @media (max-width: 640px) {
+  .desktop-actions, .desktop-filter-bar { display: none; }
+  .asset-page-head { align-items: center; flex-wrap: nowrap; gap: 8px; margin-bottom: 14px; }
+  .asset-page-head .sub { font-size: 12px; }
+  .mobile-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .mobile-actions :deep(.el-button) { padding: 8px 10px; margin: 0; }
+  .asset-stat-row { display: flex; overflow-x: auto; gap: 8px; padding: 3px 3px 8px; margin: 0 -3px 10px; scrollbar-width: none; }
+  .asset-stat-row::-webkit-scrollbar { display: none; }
+  .asset-stat-row .stat-card { flex: 0 0 108px; padding: 10px 11px; }
+  .asset-stat-row .stat-card .v { font-size: 21px; }
+  .mobile-filter-bar { display: block; margin-bottom: 14px; }
+  .mobile-search-row { display: flex; gap: 8px; }
+  .mobile-search-row :deep(.el-input) { flex: 1; min-width: 0; }
+  .mobile-search-row :deep(.el-input__wrapper) { min-height: 40px; border-radius: 10px; }
+  .mobile-search-row > .el-button { height: 40px; border-radius: 10px; margin: 0; }
+  .mobile-filter-meta { display: flex; align-items: center; gap: 10px; min-height: 38px; color: var(--text-3); font-size: 12px; }
+  .mobile-filter-meta > span { margin-right: auto; }
+  .mobile-filter-meta .group-toggle { font-size: 12px; }
+  .mobile-filter-meta .view-toggle button { font-size: 12px; }
   .bundle-panel {
     padding-left: 10px;
   }
