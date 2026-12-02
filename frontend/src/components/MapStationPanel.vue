@@ -325,6 +325,37 @@ async function saveBasics() {
 }
 
 /**
+ * 翻转朝向（`up ⇄ down`）。
+ *
+ * 为什么需要这个按钮：朝向以前**只有两个入口**——批量生成对话框里的下拉能选，
+ * 单个点位在详情里只能看到一行只读文字；而手动「新增点位」把 `facing` 写死成 `down`。
+ * 结果就是一排排加出来的点位全朝下，紧挨着的下一排本该是 `up`（面对面），
+ * 用户只能删了重建。后端 `PATCH /workstations/{id}` 本来就吃 `facing`，缺的只是这个入口。
+ *
+ * 只管朝向：不动坐标、不动归属，也不碰资产 —— 一次翻转 = 一条审计（`朝向 down → up`）。
+ */
+const flipping = ref(false)
+
+async function flipFacing() {
+  const s = props.station
+  if (!s || flipping.value) return
+  const next = s.facing === 'up' ? 'down' : 'up'
+  flipping.value = true
+  try {
+    const updated = await workstationApi.update(s.id, {
+      facing: next,
+      operator: appState.operator || null,
+    })
+    emit('saved', updated)
+    ElMessage.success(`已转为${facingLabel(next)}`)
+  } catch (error) {
+    ElMessage.error(apiMessage(error))
+  } finally {
+    flipping.value = false
+  }
+}
+
+/**
  * 改点位使用人。
  *
  * **只改点位，不动资产** —— 这个原则没变；但两个方向各多了一步**建议**（不是联动）：
@@ -868,9 +899,14 @@ function dash(v: string | null | undefined): string {
           <el-input v-model="codeInput" maxlength="32" placeholder="例如 W23" />
         </div>
 
-        <div class="hint-row">
-          朝向：{{ facingLabel(station!.facing) }} · 位置调整请用顶部「编辑点位」拖动后保存布局
+        <div class="facing-row">
+          <span class="facing-text">朝向：{{ facingLabel(station!.facing) }}</span>
+          <el-button size="small" :loading="flipping" :disabled="saving" @click="flipFacing">
+            转 180°
+          </el-button>
         </div>
+
+        <div class="hint-row">位置调整请用顶部「编辑点位」拖动后保存布局</div>
 
         <div class="acts">
           <el-button type="primary" :loading="saving" @click="saveBasics">保存编码</el-button>
@@ -1141,6 +1177,17 @@ function dash(v: string | null | undefined): string {
 }
 .field .hint { font-size: 11px; color: #94a3b8; line-height: 1.7; margin-top: 5px; }
 .hint-row { font-size: 11px; color: #94a3b8; margin: 4px 0 12px; line-height: 1.7; }
+/**
+ * 朝向那一行：左边是当前朝向，右边是翻转按钮。
+ * 以前这里只有一行只读文字（`朝向：朝下 · 位置调整请用…`），
+ * 而手动新增点位把 facing 写死成 down —— 一排排加出来的第二排全朝下，
+ * 想改成面对面只能删了重建。后端 PATCH 一直支持 facing，缺的只是这个入口。
+ */
+.facing-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; margin: 6px 0 2px;
+}
+.facing-text { font-size: 12.5px; color: #475569; }
 .acts { display: flex; gap: 8px; }
 .acts .el-button { flex: 1; }
 
