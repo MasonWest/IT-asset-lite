@@ -183,6 +183,24 @@ export function sizeDimsOf(kind: ShapeKind): SizeDims {
 }
 
 /**
+ * 细线类图元的固定粗细，**必须与 CSS 里 `.wall-v` 的 width、`.divider-h` 的 height 同值**。
+ *
+ * 这两个 6px 不在 layout 文档里（缺的那一维就是不存），但很多地方要拿它当真值用：
+ * 选中框画多大、拖到画布边缘时留多少空间。以前视图层直接写了个字面量 `6`，
+ * 于是"存的是 0、画的是 6"两套真相并存 —— 移动图元按 `w ?? 0` 收边，
+ * 竖墙能被整个拖出画布右侧，横隔断能被拖出下边缘，连残影都不剩。
+ */
+export const THIN_THICKNESS = 6
+
+/** 图元的**有效尺寸**：文档里缺的那一维按 CSS 写死的粗细补齐。 */
+export function effectiveSize(shape: { kind: ShapeKind; w?: number; h?: number }) {
+  return {
+    w: shape.w ?? (shape.kind === 'wall' ? THIN_THICKNESS : 0),
+    h: shape.h ?? (shape.kind === 'divider' ? THIN_THICKNESS : 0),
+  }
+}
+
+/**
  * 拖拽缩放时的最小尺寸：一格网格（20）。
  *
  * 面板原来的下限是 6 —— 一个 6px 高的房间会把标题裁掉，

@@ -149,16 +149,28 @@
               {{ shape.text }}
             </div>
 
+            <!--
+              ⚠️ 竖墙 / 横隔断是**单独的 v-else-if 分支**，所以必须自己挂 pointerdown。
+              它们曾经是两句裸 `<div ... />`：样式照常画出来，但点上去什么都没有 ——
+              事件冒到 viewport 的 onCanvasDown，变成"开始平移画布"。
+              症状就是"这根隔断怎么都选不中，鼠标一拖整张图跟着跑"，而且**不报错**。
+              以后再把某个 kind 从通用分支里拆出来时，记得它是从带 handler 的
+              `v-else` 里搬走的 —— 搬家不是换个 class 就完事。
+            -->
             <div
               v-else-if="shape.kind === 'wall'"
               class="wall-v"
+              :class="{ picked: selectedId === shape.id }"
               :style="{ left: `${shape.x}px`, top: `${shape.y}px`, height: `${shape.h ?? 0}px` }"
+              @pointerdown.stop="onShapeDown($event, shape)"
             />
 
             <div
               v-else-if="shape.kind === 'divider'"
               class="divider-h"
+              :class="{ picked: selectedId === shape.id }"
               :style="{ left: `${shape.x}px`, top: `${shape.y}px`, width: `${shape.w ?? 0}px` }"
+              @pointerdown.stop="onShapeDown($event, shape)"
             />
 
             <div
@@ -293,6 +305,7 @@ import {
   SHAPE_KIND_CLASS,
   SHAPE_KIND_LABEL,
   clampBoxToCanvas,
+  effectiveSize,
   parseLayout,
   resizeBox,
   sizeDimsOf,
@@ -493,12 +506,11 @@ function shapeBox(shape: FloorShape): Record<string, string> {
 
 /**
  * 选中框的盒子。墙体/隔断的粗细是 CSS 写死的 6px（`w`/`h` 里没有那一维），
- * 这里补上真实视觉宽度，否则手柄会贴在 0 宽的框上、偏出半条墙。
+ * 由 `effectiveSize()` 补齐 —— 这里不再自己写字面量 `6`，否则又变成两套真相。
  */
 function overlayBox(shape: FloorShape): Record<string, string> {
-  const w = shape.kind === 'wall' ? 6 : (shape.w ?? 0)
-  const h = shape.kind === 'divider' ? 6 : (shape.h ?? 0)
-  return { left: `${shape.x}px`, top: `${shape.y}px`, width: `${w}px`, height: `${h}px` }
+  const size = effectiveSize(shape)
+  return { left: `${shape.x}px`, top: `${shape.y}px`, width: `${size.w}px`, height: `${size.h}px` }
 }
 
 function shapeLabel(shape: FloorShape): string {
@@ -538,9 +550,9 @@ function canvasPoint(event: PointerEvent) {
   }
 }
 
-/** 图元当前盒子。`w/h` 缺失（老数据）时按 0 处理，resizeBox 会自己兜住。 */
+/** 图元当前盒子。`w/h` 缺失时按**有效尺寸**补齐（墙 6 宽、隔断 6 高），不是 0。 */
 function boxOf(shape: FloorShape) {
-  return { x: shape.x, y: shape.y, w: shape.w ?? 0, h: shape.h ?? 0 }
+  return { x: shape.x, y: shape.y, ...effectiveSize(shape) }
 }
 
 function onShapeDown(event: PointerEvent, shape: FloorShape) {
@@ -650,11 +662,14 @@ function onCanvasMove(event: PointerEvent) {
 
   const originX = drag.originX
   const originY = drag.originY
-  // 吸附到网格，再用**这个图元自己的尺寸**收进画布
+  // 吸附到网格，再用**这个图元自己的尺寸**收进画布。
+  // ⚠️ 尺寸必须走 effectiveSize：墙的 w、隔断的 h 文档里没有，
+  // 按 `?? 0` 收边会让它们被整个拖出画布（6px 的线贴边就看不见了）。
   const grid = canvas.value.grid
   const snappedX = Math.round((originX + dx) / grid) * grid
   const snappedY = Math.round((originY + dy) / grid) * grid
-  const clamped = clampBoxToCanvas(snappedX, snappedY, shape.w ?? 0, shape.h ?? 0, canvas.value)
+  const size = effectiveSize(shape)
+  const clamped = clampBoxToCanvas(snappedX, snappedY, size.w, size.h, canvas.value)
   editor.mutateWithoutHistory((draft) => {
     const target = draft.shapes.find((s) => s.id === id)
     if (!target) return
@@ -1013,6 +1028,17 @@ onBeforeUnmount(() => {
   position: absolute; height: 6px; border-radius: 3px; background: #cbd5e1;
   box-shadow: inset 0 0 0 1px #94a3b8; z-index: 4; cursor: move;
 }
+/**
+ * 命中区外扩：6px 的线用鼠标（更别说手指）根本瞄不准，**视觉仍是 6px，可点范围做到 18px**。
+ *
+ * 为什么不用 padding / height：那会把线真的画粗。伪元素只扩热区、不动像素。
+ * 伪元素不是独立的命中目标，pointerdown 依旧落在父元素上，所以模板里的 handler 不用改。
+ *
+ * 代价说明白：外扩 6px 会吃掉紧邻房间的边缘 6px。房间几百像素宽，损失可以接受；
+ * 反过来让一条 6px 的线必须像素级瞄准，才是真的没法用。
+ */
+.wall-v::before { content: ''; position: absolute; inset: 0 -6px; }
+.divider-h::before { content: ''; position: absolute; inset: -6px 0; }
 .entry {
   position: absolute; display: flex; flex-direction: column; align-items: center;
   gap: 5px; pointer-events: none;
