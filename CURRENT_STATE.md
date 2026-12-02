@@ -110,7 +110,7 @@
 
 ---
 
-## 五、关键设计决策（107 条）
+## 五、关键设计决策（108 条）
 
 **编号永不改**（代码注释、CHANGELOG、验收脚本都在引用「见决策 101」）。
 完整内容按主题分 10 册，见 [docs/dev/decisions/](docs/dev/decisions/README.md)；
@@ -225,6 +225,7 @@
 | 106 | 状态不跟着位置 / 归属自动变；只多问一句「状态对不对得上」… | v2.9.12 | [inventory](docs/dev/decisions/inventory.md) |
 | 107 | 点位详情可挂入已有设备；但候选只能是「没有点位」的资产… | 未发布 | [map](docs/dev/decisions/map.md) |
 | 108 | 四态的计数与筛选只活在图例里，顶栏不再放第二份… | 未发布 | [map](docs/dev/decisions/map.md) |
+| 109 | 编辑器图元的八向手柄真的能拖，Shift 等比，一次拖拽一步撤销… | 未发布 | [map](docs/dev/decisions/map.md) |
 
 > 编号 **79 空缺**是历史遗留（全仓无引用），不补号以免打乱已有引用。
 

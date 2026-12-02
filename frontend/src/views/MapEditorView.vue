@@ -184,11 +184,6 @@
                 <i :style="{ background: ROOM_COLORS[shape.room || 'meet'] || ROOM_COLORS.meet }" />{{ shape.name }}
               </div>
               <div v-if="shape.sub" class="rsub">{{ shape.sub }}</div>
-              <!-- 选中时给四个角加手柄（纯视觉，缩放用属性面板的数字） -->
-              <template v-if="selectedId === shape.id">
-                <span class="handle tl" /><span class="handle tr" />
-                <span class="handle bl" /><span class="handle br" />
-              </template>
             </div>
 
             <div
@@ -198,6 +193,27 @@
               @pointerdown.stop="onShapeDown($event, shape)"
             />
           </template>
+
+          <!--
+            选中框 + 八向缩放手柄：**单独一层**，不挂在图元里面。
+
+            为什么不能挂里面：`.room` 有 `overflow: hidden`（防止房间缩小后标题溢出来），
+            手柄是 `-4px` 探出边界的，挂里面会被裁成半个 —— 用户看到的就是"角上有几个
+            残缺的小白点，拖了还只是移动"。
+
+            ⚠️ 这里曾经是图元内的 4 个纯装饰 span，注释写着"纯视觉，缩放用属性面板的数字"。
+            那不是缺功能，是画了个拉手却不给拉 —— 比没有手柄更糟。
+            现在八个方向都真能拖：拖动改宽高（西北侧连 x/y 一起动，对角固定）。
+          -->
+          <div v-if="selectedShape" class="sel-box" :style="overlayBox(selectedShape)">
+            <span
+              v-for="anchor in handlesFor(selectedShape)"
+              :key="anchor"
+              class="handle"
+              :class="anchor"
+              @pointerdown.stop="onResizeDown($event, selectedShape!, anchor)"
+            />
+          </div>
         </div>
 
         <!-- 画布角标：缩放 + 提示 -->
@@ -228,9 +244,17 @@
             <div class="prop-row"><label>Y</label><input v-model.number="editY" type="number" step="10" @change="applyGeometry" /></div>
           </div>
 
-          <div v-if="hasSize" class="prop-grid">
-            <div class="prop-row"><label>宽</label><input v-model.number="editW" type="number" step="10" @change="applyGeometry" /></div>
-            <div class="prop-row"><label>高</label><input v-model.number="editH" type="number" step="10" @change="applyGeometry" /></div>
+          <!--
+            只给**实际起作用**的维度。竖墙的粗细、横隔断的厚度是 CSS 写死的 6px，
+            以前也在这里摆着输入框，填了没反应 —— 输入框不该说谎。
+          -->
+          <div v-if="sizeDims !== 'none'" class="prop-grid">
+            <div v-if="sizeDims !== 'h'" class="prop-row">
+              <label>宽</label><input v-model.number="editW" type="number" step="10" @change="applyGeometry" />
+            </div>
+            <div v-if="sizeDims !== 'w'" class="prop-row">
+              <label>高</label><input v-model.number="editH" type="number" step="10" @change="applyGeometry" />
+            </div>
           </div>
 
           <template v-if="selectedShape.kind === 'room'">
@@ -264,15 +288,19 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { apiMessage, floorMapApi } from '@/api'
 import { appState } from '@/stores/app'
 import {
+  MIN_SHAPE_SIZE,
   ROOM_COLORS,
   SHAPE_KIND_CLASS,
   SHAPE_KIND_LABEL,
+  clampBoxToCanvas,
   parseLayout,
+  resizeBox,
+  sizeDimsOf,
   type FloorShape,
+  type ResizeAnchor,
   type ShapeKind,
 } from '@/utils/floorMap'
 import { useFloorEditor } from '@/composables/useFloorEditor'
-import { clampToCanvas } from '@/utils/workstationMap'
 
 const router = useRouter()
 
@@ -326,7 +354,24 @@ const selectedShape = computed(
 /** 可新增的图元种类。`corrtext` 与 `entry` 属于"整图唯一"的固定件，不给新增入口。 */
 const paletteKinds: ShapeKind[] = ['zone', 'corr', 'room', 'wall', 'divider', 'lobby']
 
-const hasSize = computed(() => selectedShape.value?.kind !== 'corrtext' && selectedShape.value?.kind !== 'entry')
+/**
+ * 这个图元该给几个手柄、朝哪几个方向。
+ *
+ * 竖墙/横隔断只有一条边可改（粗细写死 6px），给满 8 个手柄等于允许用户
+ * 拖出一个"改了但不生效"的结果 —— 与属性面板不给无效输入框是同一条原则。
+ */
+const ALL_ANCHORS: ResizeAnchor[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
+
+function handlesFor(shape: FloorShape): ResizeAnchor[] {
+  const dims = sizeDimsOf(shape.kind)
+  if (dims === 'none') return []
+  if (dims === 'h') return ['s']
+  if (dims === 'w') return ['e']
+  return ALL_ANCHORS
+}
+
+/** 选中的图元实际能改哪几维（面板与手柄共用这一个判断）。 */
+const sizeDims = computed(() => (selectedShape.value ? sizeDimsOf(selectedShape.value.kind) : 'none'))
 
 // 属性面板的本地副本（改完 change 才写回文档，避免每敲一个字符进一次撤销栈）
 const editX = ref(0)
@@ -446,6 +491,16 @@ function shapeBox(shape: FloorShape): Record<string, string> {
   return style
 }
 
+/**
+ * 选中框的盒子。墙体/隔断的粗细是 CSS 写死的 6px（`w`/`h` 里没有那一维），
+ * 这里补上真实视觉宽度，否则手柄会贴在 0 宽的框上、偏出半条墙。
+ */
+function overlayBox(shape: FloorShape): Record<string, string> {
+  const w = shape.kind === 'wall' ? 6 : (shape.w ?? 0)
+  const h = shape.kind === 'divider' ? 6 : (shape.h ?? 0)
+  return { left: `${shape.x}px`, top: `${shape.y}px`, width: `${w}px`, height: `${h}px` }
+}
+
 function shapeLabel(shape: FloorShape): string {
   if (shape.kind === 'room') return shape.name || '未命名房间'
   if (shape.kind === 'corrtext') return shape.text || '走道文字'
@@ -456,10 +511,14 @@ function selectShape(id: string) {
   selectedId.value = id
 }
 
-// ── 拖拽图元 / 平移画布 ─────────────────────────────────────────────────
+// ── 拖拽图元 / 缩放图元 / 平移画布 ──────────────────────────────────────
 interface DragState {
-  kind: 'shape' | 'pan'
+  kind: 'shape' | 'resize' | 'pan'
   shapeId?: string
+  /** resize 专用：抓的是哪个手柄 */
+  anchor?: ResizeAnchor
+  /** resize 专用：按下那一刻的盒子（避免累加误差） */
+  startBox?: { x: number; y: number; w: number; h: number }
   startX: number
   startY: number
   originX: number
@@ -479,6 +538,11 @@ function canvasPoint(event: PointerEvent) {
   }
 }
 
+/** 图元当前盒子。`w/h` 缺失（老数据）时按 0 处理，resizeBox 会自己兜住。 */
+function boxOf(shape: FloorShape) {
+  return { x: shape.x, y: shape.y, w: shape.w ?? 0, h: shape.h ?? 0 }
+}
+
 function onShapeDown(event: PointerEvent, shape: FloorShape) {
   if (event.button !== 0) return
   selectedId.value = shape.id
@@ -495,6 +559,33 @@ function onShapeDown(event: PointerEvent, shape: FloorShape) {
     moved: false,
   }
   ;(event.target as HTMLElement).setPointerCapture?.(event.pointerId)
+}
+
+/**
+ * 按下缩放手柄。
+ *
+ * ⚠️ 指针**捕获在 viewport 上**，不是捕获在手柄上 —— 手柄会随着 w/h 变化重渲染，
+ * 捕获目标一旦被换掉，pointermove 就断了（表现为"拖一下就不动了"）。
+ * viewport 是稳定节点，且 `onCanvasMove` 本来就挂在它上面。
+ */
+function onResizeDown(event: PointerEvent, shape: FloorShape, anchor: ResizeAnchor) {
+  if (event.button !== 0) return
+  selectedId.value = shape.id
+  const point = canvasPoint(event)
+  drag = {
+    kind: 'resize',
+    shapeId: shape.id,
+    anchor,
+    startBox: boxOf(shape),
+    startX: point.x,
+    startY: point.y,
+    originX: shape.x,
+    originY: shape.y,
+    before: editor.payload(),
+    moved: false,
+  }
+  viewportRef.value?.setPointerCapture?.(event.pointerId)
+  event.preventDefault()
 }
 
 function onCanvasDown(event: PointerEvent) {
@@ -528,17 +619,47 @@ function onCanvasMove(event: PointerEvent) {
   if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) drag.moved = true
 
   const id = drag.shapeId!
-  const originX = drag.originX
-  const originY = drag.originY
   const shape = editor.layout.value.shapes.find((s) => s.id === id)
   if (!shape) return
-  // 吸附到网格 + 收进画布（复用只读地图那套纯函数）
-  const clamped = clampToCanvas(originX + dx, originY + dy, canvas.value)
+
+  if (drag.kind === 'resize') {
+    const box = resizeBox(drag.startBox!, drag.anchor!, dx, dy, canvas.value, {
+      grid: canvas.value.grid,
+      min: MIN_SHAPE_SIZE,
+      // Shift = 等比。与 Figma / PPT 一致；设计稿当年写的"默认等比、Shift 失真"
+      // 正好反过来，用户按 Shift 是要"别变形"的，不能反着来。
+      keepAspect: event.shiftKey,
+    })
+    const dims = sizeDimsOf(shape.kind)
+    editor.mutateWithoutHistory((draft) => {
+      const target = draft.shapes.find((s) => s.id === id)
+      if (!target) return
+      target.x = box.x
+      target.y = box.y
+      // 只写这个种类真正起作用的维度：给竖墙写 w、给横隔断写 h 都是脏数据
+      if (dims === 'both' || dims === 'w') target.w = box.w
+      if (dims === 'both' || dims === 'h') target.h = box.h
+    })
+    // 属性面板跟着动（用户在拖的时候也要能读到当前尺寸）
+    editX.value = box.x
+    editY.value = box.y
+    editW.value = box.w
+    editH.value = box.h
+    return
+  }
+
+  const originX = drag.originX
+  const originY = drag.originY
+  // 吸附到网格，再用**这个图元自己的尺寸**收进画布
+  const grid = canvas.value.grid
+  const snappedX = Math.round((originX + dx) / grid) * grid
+  const snappedY = Math.round((originY + dy) / grid) * grid
+  const clamped = clampBoxToCanvas(snappedX, snappedY, shape.w ?? 0, shape.h ?? 0, canvas.value)
   editor.mutateWithoutHistory((draft) => {
     const target = draft.shapes.find((s) => s.id === id)
     if (!target) return
-    target.x = Math.round(clamped.x / canvas.value.grid) * canvas.value.grid
-    target.y = Math.round(clamped.y / canvas.value.grid) * canvas.value.grid
+    target.x = clamped.x
+    target.y = clamped.y
   })
   // 属性面板跟着动
   editX.value = shape.x
@@ -547,8 +668,8 @@ function onCanvasMove(event: PointerEvent) {
 
 function onCanvasUp() {
   if (!drag) return
-  if (drag.kind === 'shape' && drag.moved && drag.before) {
-    // 松手补一步历史 —— 整个拖拽算一次撤销
+  if ((drag.kind === 'shape' || drag.kind === 'resize') && drag.moved && drag.before) {
+    // 松手补一步历史 —— 整个拖拽/缩放算一次撤销
     editor.commitSnapshot(drag.before)
   }
   panning.value = false
@@ -587,13 +708,30 @@ function deleteSelected() {
 }
 
 function applyGeometry() {
-  if (!selectedShape.value) return
-  const patch: Partial<FloorShape> = { x: Math.round(editX.value) || 0, y: Math.round(editY.value) || 0 }
-  if (hasSize.value) {
-    patch.w = Math.max(6, Math.round(editW.value) || 0)
-    patch.h = Math.max(6, Math.round(editH.value) || 0)
+  const shape = selectedShape.value
+  if (!shape) return
+  const dims = sizeDimsOf(shape.kind)
+  const round = (v: number) => Math.round(v) || 0
+  const x = Math.max(0, Math.min(round(editX.value), canvas.value.width - MIN_SHAPE_SIZE))
+  const y = Math.max(0, Math.min(round(editY.value), canvas.value.height - MIN_SHAPE_SIZE))
+  const patch: Partial<FloorShape> = { x, y }
+
+  // 面板手输也走同一套底线：不小于一格、不顶出画布。
+  // 以前这里是 `Math.max(6, ...)`，既没有上限也没跟网格对齐 ——
+  // 输入 2000 会存进一个比画布还宽的图元，只在地图上看到它被裁掉一半。
+  if (dims === 'both' || dims === 'w') {
+    patch.w = Math.max(MIN_SHAPE_SIZE, Math.min(round(editW.value), canvas.value.width - x))
   }
-  editor.updateShape(selectedShape.value.id, patch)
+  if (dims === 'both' || dims === 'h') {
+    patch.h = Math.max(MIN_SHAPE_SIZE, Math.min(round(editH.value), canvas.value.height - y))
+  }
+
+  editor.updateShape(shape.id, patch)
+  // 回写面板：让用户看到"被夹紧之后的真实值"，而不是他刚敲进去的 2000
+  editX.value = x
+  editY.value = y
+  if (patch.w !== undefined) editW.value = patch.w
+  if (patch.h !== undefined) editH.value = patch.h
 }
 
 function applyText() {
@@ -897,16 +1035,26 @@ onBeforeUnmount(() => {
 .room .rname i { width: 7px; height: 7px; border-radius: 50%; flex: none; }
 .room .rsub { font-size: 9.5px; color: #64748b; letter-spacing: 0.3px; padding-left: 15px; margin-top: 3px; font-weight: 500; }
 
-/* 选中态 + 四角手柄 */
+/* 选中态 + 八向手柄 */
 .picked { outline: 2px solid #2563eb; outline-offset: 1px; }
+
+/* 手柄独立一层：容器不吃事件，手柄自己吃 */
+.sel-box { position: absolute; pointer-events: none; z-index: 20; }
 .handle {
   position: absolute; width: 8px; height: 8px; background: #fff;
   border: 1.5px solid #2563eb; border-radius: 2px; z-index: 8;
+  pointer-events: auto; touch-action: none;
 }
-.handle.tl { left: -4px; top: -4px; }
-.handle.tr { right: -4px; top: -4px; }
-.handle.bl { left: -4px; bottom: -4px; }
-.handle.br { right: -4px; bottom: -4px; }
+/* 视觉还是 8px，命中区扩到 18px —— 手指和鼠标都不需要瞄准像素 */
+.handle::before { content: ''; position: absolute; inset: -5px; }
+.handle.nw { left: -4px; top: -4px; cursor: nwse-resize; }
+.handle.ne { right: -4px; top: -4px; cursor: nesw-resize; }
+.handle.sw { left: -4px; bottom: -4px; cursor: nesw-resize; }
+.handle.se { right: -4px; bottom: -4px; cursor: nwse-resize; }
+.handle.n { left: 50%; top: -4px; transform: translateX(-50%); cursor: ns-resize; }
+.handle.s { left: 50%; bottom: -4px; transform: translateX(-50%); cursor: ns-resize; }
+.handle.w { left: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+.handle.e { right: -4px; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
 
 /* ── 属性面板 ── */
 .empty-hint { padding: 20px 16px; font-size: 12.5px; color: #94a3b8; line-height: 1.7; }
@@ -918,7 +1066,16 @@ onBeforeUnmount(() => {
   padding: 0 8px; font-size: 12.5px; color: #1e293b; background: #fff;
 }
 .prop-row input:focus, .prop-row select:focus { outline: none; border-color: #2563eb; }
-.prop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+/**
+ * ⚠️ 必须是 `minmax(0, 1fr)`，不能写 `1fr`。
+ *
+ * `1fr` = `minmax(auto, 1fr)`，而 `auto` 的下限取的是**.prop-row 的 min-content**：
+ * 数字输入框的固有宽度是 170px，于是两列各被顶成 206px，总宽 420 > 面板的 239 ——
+ * 结果 **Y / 高 两个输入框一直被挤到面板外面**（横向滚动才看得见）。
+ * 这是 2026-10 就存在的布局 bug，之前没人发现是因为大家都用鼠标拖，不看这两个框。
+ * `minmax(0, …)` 把下限压到 0，列宽才会真正平分。
+ */
+.prop-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
 .prop-grid .prop-row { margin-bottom: 8px; }
 .prop-grid .prop-row label { width: 28px; }
 .ro { font-size: 12.5px; color: #334155; }
