@@ -994,11 +994,19 @@ function openRelocation(payload: { mode: 'assets' | 'station'; assetId?: number 
  * 迁移同时动了两样东西：`assets.workstation_id`（设备归属）和
  * 可能的点位使用人 / 点位退役。所以地图、侧栏资产缓存、关系核对**都要重来** ——
  * 少刷一个就会出现"地图上设备还在老位置"这种自相矛盾的画面。
+ *
+ * ⚠️ 资产清单缓存（`assetCache`）**必须整份清掉，不能只重拉当前选中的点位**。
+ * 迁移改的是「源点位 → 目标点位」两边的清单，而当前选中的通常只是源点位。
+ * 如果目标点位在这次会话里被点开过（缓存里是搬之前的空列表），
+ * 之后点它时 `loadAssets` 命中缓存直接 return（空数组也是 truthy）——
+ * 地图格子 `asset_count` 已经变成 1，侧栏却写「绑定资产（0）」「该点位暂无绑定资产」。
+ * 清单是按需加载的，整份清空最省心，也不会漏掉别的点位。
  */
 async function onRelocationApplied(result: RelocationApplyResult) {
   await loadMap()
   // 资产的 `workstation_id` 变了 → 搜索索引里那份归属已经过期，丢掉重拉
   resetSearchIndex()
+  assetCache.value = {}
   if (selectedId.value !== null) {
     await Promise.all([loadAssets(selectedId.value, true), loadRelationCheck(selectedId.value)])
     const mine = result.relation_checks.find((c) => c.workstation_id === selectedId.value)
