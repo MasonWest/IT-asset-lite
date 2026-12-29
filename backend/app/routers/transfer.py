@@ -45,7 +45,7 @@ router = APIRouter(prefix="/api/transfer", tags=["transfer"])
 PREVIEW_ROW_LIMIT = 200
 
 #: 导出时附带配对信息用的列宽
-_EXPORT_WIDTHS = [c.width for c in importer.ASSET_COLUMNS] + [importer.PAIRING_COLUMN.width]
+#: （列宽现在按实际导出列在 export_assets 里拼，不再用固定常量）
 
 
 # --------------------------------------------------------------------------- #
@@ -127,8 +127,14 @@ def _pairing_columns(db: Session, assets: list[Asset]) -> dict[int, str]:
     return out
 
 
-def _export_row(asset: Asset, pairing_text: str = "", *, with_pairing: bool) -> list[str]:
-    """一行导出数据。键顺序照 ASSET_COLUMNS 走，导出列 = 模板列。"""
+def _export_row(
+    asset: Asset,
+    pairing_text: str = "",
+    *,
+    with_station: bool = True,
+    with_pairing: bool,
+) -> list[str]:
+    """一行导出数据。键顺序照 ASSET_COLUMNS 走，导出列 = 模板列 + 只读列。"""
     values = {
         "asset_code": asset.asset_code,
         "finance_code": asset.finance_code,
@@ -146,6 +152,10 @@ def _export_row(asset: Asset, pairing_text: str = "", *, with_pairing: bool) -> 
         "notes": asset.notes,
     }
     row = [values.get(c.key) or "" for c in importer.ASSET_COLUMNS]
+    if with_station:
+        # 点位是外键关联，直接取点位编码；没设点位就是空字符串（与列表页「未设点位」对应）
+        station = asset.workstation
+        row.append(station.code if station is not None else "")
     if with_pairing:
         row.append(pairing_text)
     return row
@@ -325,6 +335,7 @@ def import_assets(
 def export_assets(
     db: Session = Depends(get_db),
     fmt: str = Query("xlsx", pattern="^(xlsx|csv)$"),
+    with_station: bool = Query(True, description="是否附带一列「点位」（默认带）"),
     with_pairing: bool = Query(False, description="是否附带一列「配对显示器」"),
     keyword: Optional[str] = Query(None),
     device_type_id: Optional[str] = Query(None, description="设备类型 ID，多个用逗号分隔"),
@@ -352,10 +363,21 @@ def export_assets(
 
     pairing_text = _pairing_columns(db, assets) if with_pairing else {}
     headers = [c.header for c in importer.ASSET_COLUMNS]
+    widths = [c.width for c in importer.ASSET_COLUMNS]
+    if with_station:
+        headers.append(importer.STATION_COLUMN.header)
+        widths.append(importer.STATION_COLUMN.width)
     if with_pairing:
         headers.append(importer.PAIRING_COLUMN.header)
+        widths.append(importer.PAIRING_COLUMN.width)
     rows = [
-        _export_row(a, pairing_text.get(a.id, ""), with_pairing=with_pairing) for a in assets
+        _export_row(
+            a,
+            pairing_text.get(a.id, ""),
+            with_station=with_station,
+            with_pairing=with_pairing,
+        )
+        for a in assets
     ]
 
     stamp = date.today().isoformat()
@@ -372,6 +394,7 @@ def export_assets(
         detail={
             "format": fmt,
             "rows": len(assets),
+            "with_station": with_station,
             "with_pairing": with_pairing,
             "filters": {
                 "keyword": keyword,
@@ -398,7 +421,7 @@ def export_assets(
         )
 
     sheets = [
-        spreadsheet.Sheet(title="资产台账", rows=[headers, *rows], widths=_EXPORT_WIDTHS),
+        spreadsheet.Sheet(title="资产台账", rows=[headers, *rows], widths=widths),
         spreadsheet.Sheet(
             title="说明",
             rows=[
@@ -406,9 +429,11 @@ def export_assets(
                 ["导出时间", datetime.now().strftime("%Y-%m-%d %H:%M")],
                 ["导出范围", scope_desc],
                 ["设备台数", len(assets)],
+                ["是否含点位", "是" if with_station else "否"],
                 ["是否含配对", "是" if with_pairing else "否"],
                 ["", ""],
-                ["这份文件可以直接导回", "列与本系统的导入模板完全一致，改完在「批量导入」页上传即可。"],
+                ["这份文件可以直接导回", "列与本系统的导入模板一致（另附只读列），改完在「批量导入」页上传即可。"],
+                ["点位列", "点位编码（没设点位就为空），只读参考，导入时会被自动忽略。"],
                 ["配对显示器列", "只读参考信息，导入时会被自动忽略。"],
                 ["空值语义", "导入更新时，留空表示保持原值不变；想清空某字段就写一个减号 - 。"],
             ],

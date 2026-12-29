@@ -66,6 +66,7 @@ import {
   type FloorShape,
 } from '@/utils/floorMap'
 import { matchByPinyin } from '@/utils/pinyin'
+import { buildMapSvg, MAP_EXPORT_SCALE, renderMapSvgToPng } from '@/utils/mapExport'
 import {
   buildExportPayload,
   clampToCanvas,
@@ -1455,6 +1456,7 @@ function onTopbarCommand(cmd: string) {
     if (selected.value) void removeStation(selected.value)
   } else if (cmd === 'bulk') toggleBulkPanel()
   else if (cmd === 'export') exportJson()
+  else if (cmd === 'image') void exportImage()
   else if (cmd === 'editor') openEditor()
   else if (cmd === 'edit') toggleEditMode()
   else if (cmd === 'save') void saveLayout()
@@ -1851,6 +1853,54 @@ function exportJson() {
   ElMessage.success(`已导出 ${stations.value.length} 个点位（不含资产，资产归属以系统为准）`)
 }
 
+/** 正在生成点位图（防止连点重复渲染） */
+const exportingImage = ref(false)
+
+/**
+ * 导出高清点位图（PNG）。
+ *
+ * 用 `utils/mapExport.ts` 按当前底图 + 点位拼一张干净 SVG 再 3 倍栅格化，
+ * 不带选中态 / 搜索变暗 / 浮层 —— 发给别人核对点位时那些都是噪音。
+ */
+async function exportImage() {
+  if (exportingImage.value) return
+  exportingImage.value = true
+  try {
+    const result = buildMapSvg({
+      canvas: canvas.value,
+      shapes: floorShapes.value,
+      stations: stations.value,
+      exportedAt: new Date(),
+    })
+    const blob = await renderMapSvgToPng(result, MAP_EXPORT_SCALE)
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download =
+      `点位图-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+      `-${pad(now.getHours())}${pad(now.getMinutes())}.png`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    ElMessage.success(
+      `已导出高清点位图（${result.width * MAP_EXPORT_SCALE}×${result.height * MAP_EXPORT_SCALE}）`,
+    )
+  } catch (error) {
+    ElMessage.error(`导出图片失败：${error instanceof Error ? error.message : String(error)}`)
+  } finally {
+    exportingImage.value = false
+  }
+}
+
+/** 顶栏「导出」下拉：图片 / JSON 共用一个入口，省顶栏宽度 */
+function onExportCommand(cmd: string) {
+  if (cmd === 'image') void exportImage()
+  else if (cmd === 'json') exportJson()
+}
+
 /* ========================================================================== */
 /* 键盘：空格临时平移 / ESC 取消新增 / Delete 删除选中                          */
 /* ========================================================================== */
@@ -2146,7 +2196,17 @@ watch(selectedId, (id) => {
           <button v-if="editMode" class="btn teal" :class="{ on: bulkOpen }" @click="toggleBulkPanel">
             批量生成
           </button>
-          <button class="btn" @click="exportJson">导出 JSON</button>
+          <el-dropdown trigger="click" placement="bottom-start" @command="onExportCommand">
+            <button class="btn" :disabled="exportingImage">
+              {{ exportingImage ? '导出中…' : '导出' }}<span class="caret">▾</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="image">导出高清点位图（PNG）</el-dropdown-item>
+                <el-dropdown-item command="json">导出点位 JSON</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
           <button class="btn teal" :class="{ on: editMode }" @click="toggleEditMode">编辑点位</button>
           <button class="btn primary" :disabled="saving || !dirtyIds.size" v-if="editMode" @click="saveLayout">
             保存布局{{ dirtyIds.size ? `（${dirtyIds.size}）` : '' }}
@@ -2167,7 +2227,8 @@ watch(selectedId, (id) => {
               <el-dropdown-item v-if="editMode" command="bulk">
                 {{ bulkOpen ? '收起批量生成' : '批量生成点位' }}
               </el-dropdown-item>
-              <el-dropdown-item command="export">导出 JSON</el-dropdown-item>
+              <el-dropdown-item command="image">导出高清点位图（PNG）</el-dropdown-item>
+              <el-dropdown-item command="export">导出点位 JSON</el-dropdown-item>
               <el-dropdown-item command="editor">编辑底图</el-dropdown-item>
               <el-dropdown-item command="edit">
                 {{ editMode ? '退出编辑' : '编辑点位' }}
@@ -2817,7 +2878,7 @@ watch(selectedId, (id) => {
 /* 手机专用入口，宽屏不占位 */
 .tb-more { display: none; }
 .tb-more .btn { position: relative; }
-.tb-more .caret { font-size: 10px; opacity: 0.65; }
+.tb-more .caret, .btn .caret { font-size: 10px; opacity: 0.65; }
 /* 有未保存的布局改动时点一下小圆点，免得收进菜单里就没人发现 */
 .tb-more .dot {
   position: absolute; top: 3px; right: 3px;

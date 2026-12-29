@@ -76,6 +76,16 @@ ASSET_COLUMNS: tuple[Column, ...] = (
 #: 这样「导出 → 改 → 再导入」不用先把这一列删掉。
 PAIRING_COLUMN = Column("paired_monitors", "配对显示器", width=28,
                         hint="只读参考，导入时忽略")
+STATION_COLUMN = Column("workstation_code", "点位", width=16,
+                        hint="只读参考，导入时忽略")
+
+#: 导出文件里可能出现、但导入时不接收的列（中文表头 + 字段名）。
+#: 认得它们是为了导入预览里不报「忽略了不认识的列」—— 用户没写错，
+#: 只是把我们自己导出的只读列又带回来了。
+IGNORED_EXPORT_HEADERS = frozenset({
+    PAIRING_COLUMN.header, PAIRING_COLUMN.key,
+    STATION_COLUMN.header, STATION_COLUMN.key,
+})
 
 #: 空值标记。写这些字符等于「把这个字段清空」，而不是「不修改」。
 CLEAR_TOKENS = frozenset({"-", "--", "—", "空", "(空)", "（空）", "null", "none", "nil"})
@@ -258,7 +268,9 @@ def _header_index(headers: list[str]) -> tuple[dict[str, int], list[str]]:
             continue
         key = by_header.get(header) or by_header.get(header.replace("\u3000", "").replace(" ", ""))
         if key is None:
-            unknown.append(header)
+            compact = header.replace("\u3000", "").replace(" ", "")
+            if header not in IGNORED_EXPORT_HEADERS and compact not in IGNORED_EXPORT_HEADERS:
+                unknown.append(header)
         else:
             index[key] = position
     return index, unknown
@@ -657,4 +669,5 @@ def template_notes() -> list[tuple[str, str]]:
         ("出错的行", "导入时会跳过，不会影响其他正确的行；结果里会逐行说明原因。"),
         ("导出的文件", "本系统导出的表格列与本模板完全一致，可以直接改了再导回来。"),
         ("配对显示器列", "导出时可能多一列「配对显示器」，那是只读参考，导入时会被忽略。"),
+        ("点位列", "导出的资产台账默认带一列「点位」（点位编码，没设点位就为空），也是只读参考，导入时会被忽略。"),
     ]
